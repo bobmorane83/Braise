@@ -5,6 +5,27 @@
 Moniteur d'activité pour la barre des menus du Mac : processeur, graphismes, mémoire, données, bande passante
 (descendante et montante), réception Wi-Fi, stockage, lectures/écritures, batterie, température, ventilateurs, consommation.
 
+![Le panneau de Braise ouvert sous la barre des menus](docs/panel-fr.png)
+
+**Laisse la souris sur la barre** pour voir quelle appli consomme le plus.
+
+![Bulle au survol avec l'appli la plus gourmande de chaque catégorie](docs/bubble-fr.png)
+
+**Cinq thèmes de couleurs**, ou tes propres couleurs et ton propre fond.
+
+![La barre dans cinq thèmes de couleurs](docs/themes-fr.png)
+
+<details>
+<summary><b>Voir les réglages</b> : choisis exactement ce qui s'affiche, et où</summary>
+
+![Fenêtre de réglages de Braise](docs/settings-fr.png)
+
+</details>
+
+*Captures réalisées avec des données d'exemple.* **[Télécharger la dernière version](https://github.com/bobmorane83/Braise/releases/latest)**
+
+## Fonctions
+
 - **Clic** sur une icône : panneau avec les tuiles choisies, le détail de la mesure et les applis les plus gourmandes.
 - **Clic droit** : ouvrir les réglages, quitter.
 - **Wi-Fi** : la fiche liste les points d'accès à portée ; un clic en rejoint un. macOS exige pour cela l'autorisation

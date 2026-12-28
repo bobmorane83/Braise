@@ -5,6 +5,27 @@
 Activity monitor for the Mac menu bar: processor, graphics, memory, data, bandwidth (download and upload),
 Wi-Fi reception, storage, disk reads and writes, battery, temperature, fans and power. In English and French.
 
+![Braise's panel open under the menu bar](docs/panel-en.png)
+
+**Rest the pointer on the bar** to see which app is using the most resources.
+
+![Hover bubble showing the top app in each category](docs/bubble-en.png)
+
+**Five color themes**, or your own colors and background.
+
+![The menu bar in five color themes](docs/themes-en.png)
+
+<details>
+<summary><b>See the settings</b>: choose exactly what appears, and where</summary>
+
+![Braise settings window](docs/settings-en.png)
+
+</details>
+
+*Screenshots use sample data.* **[Download the latest version](https://github.com/bobmorane83/Braise/releases/latest)**
+
+## Features
+
 - **Click** an icon: a panel opens with the tiles you chose, the details of that item and the top apps.
 - **Right-click**: open Settings, quit.
 - **Wi-Fi**: the Wi-Fi page lists the access points in range; click one to join it. macOS requires the Location Services
