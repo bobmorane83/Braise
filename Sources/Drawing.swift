@@ -223,7 +223,7 @@ enum Ember {
     }
 
     /// Libellé d'une mesure, en texte ou en icône : sa taille, et de quoi le dessiner depuis son coin bas gauche.
-    private static func badge(_ m: Metric, icon: String?, font: NSFont, height: CGFloat, level: Double?, ink: NSColor?) -> (size: NSSize, draw: (NSPoint) -> Void) {
+    private static func badge(_ m: Metric, icon: String?, font: NSFont, height: CGFloat, level: Double?, ink: NSColor?, color: NSColor = .labelColor) -> (size: NSSize, draw: (NSPoint) -> Void) {
         if icon == "wifi" {
             let size = NSSize(width: ceil(height * 1.34), height: height)
             return (size, { waves(level, in: NSRect(origin: $0, size: size), color: ink ?? .labelColor) })
@@ -238,7 +238,7 @@ enum Ember {
                 guard let c = NSGraphicsContext.current?.cgContext else { return }
                 c.beginTransparencyLayer(auxiliaryInfo: nil)   // la teinte ne touche que le symbole, pas le fond
                 symbol.draw(in: r)
-                NSColor.labelColor.setFill()
+                color.setFill()
                 r.insetBy(dx: -1, dy: -1).fill(using: .sourceAtop)
                 c.endTransparencyLayer()
             })
@@ -247,10 +247,15 @@ enum Ember {
         return (text.size(), { text.draw(at: $0) })
     }
 
-    /// Temps faible du clignotement : presque effacé, à la même place.
-    private static func faded(_ on: Bool, _ draw: () -> Void) {
+    /// Batterie en charge : une pile verte avec un éclair, à la place du libellé choisi.
+    private static func chargeBadge(height: CGFloat) -> (size: NSSize, draw: (NSPoint) -> Void) {
+        badge(.battery, icon: "battery.100.bolt", font: .systemFont(ofSize: 9), height: height, level: nil, ink: nil, color: .systemGreen)
+    }
+
+    /// Clignotement : éteint, la place reste réservée.
+    static func faded(_ on: Bool, _ draw: () -> Void) {
         NSGraphicsContext.saveGraphicsState()
-        if on { NSGraphicsContext.current?.cgContext.setAlpha(0.12) }
+        if on { NSGraphicsContext.current?.cgContext.setAlpha(0) }
         draw()
         NSGraphicsContext.restoreGraphicsState()
     }
@@ -258,7 +263,7 @@ enum Ember {
     /// La largeur ne dépend que des réglages, jamais de la valeur : la barre des menus ne bouge pas.
     /// `minWidth` : place commune à toutes les mesures que le mode Automatique peut montrer.
     static func statusImage(_ m: Metric, history: [Double], value: String, minWidth: CGFloat = 0, split: [Split] = [], parts: Parts = .all, count: Int = 8,
-                            density: Density = .normal, link: Quality? = nil, icon: String? = nil, compact: Bool = false, dim: Bool = false) -> NSImage {
+                            density: Density = .normal, link: Quality? = nil, charging: Bool = false, icon: String? = nil, compact: Bool = false, dim: Bool = false) -> NSImage {
         let widest = compact ? m.widestCompact : m.widest, value = compact ? Metric.abridged(value) : value
         // `count` fixe la largeur du graphe ; la densité, le nombre réel de colonnes dans cette largeur.
         let bars = density.count(in: CGFloat(count * 5 - 2)), graphW = density.width(bars)
@@ -267,16 +272,17 @@ enum Ember {
         let gap: CGFloat = 5
         let inks = parts.contains(.tinted) ? inks(m, history, split) : []
         if parts.isStacked(m) {
-            let top = badge(m, icon: icon, font: .systemFont(ofSize: 8, weight: .bold), height: 9.5, level: history.last, ink: inks.first)
+            let usual = badge(m, icon: icon, font: .systemFont(ofSize: 8, weight: .bold), height: 9.5, level: history.last, ink: inks.first)
+            let plugged = m == .battery ? chargeBadge(height: 9.5) : usual, top = charging ? plugged : usual
             let low: [NSAttributedString.Key: Any] = [.font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium),
                                                       .foregroundColor: NSColor.labelColor]
             let colsW = parts.contains(.columns) ? graphW : 0, side = colsW > 0 ? gap + colsW : 0
             let labelW = top.size.width
-            let textW = max(ceil(max(labelW, (widest as NSString).size(withAttributes: low).width)), minWidth - side)
+            let textW = max(ceil(max(usual.size.width, plugged.size.width, (widest as NSString).size(withAttributes: low).width)), minWidth - side)
             let img = NSImage(size: NSSize(width: textW + side, height: 22), flipped: false) { _ in
                 // Centrés : la place libre se répartit des deux côtés.
                 faded(dim) {
-                    top.draw(NSPoint(x: (textW - labelW) / 2, y: icon == nil ? 12 : 12.5))
+                    top.draw(NSPoint(x: (textW - labelW) / 2, y: icon == nil && !charging ? 12 : 12.5))
                     fit(number(value, low[.font] as! NSFont, inks.first), width: textW, x: { (textW - $0) / 2 }, y: { _ in 0 })
                 }
                 if colsW > 0 {
@@ -291,8 +297,10 @@ enum Ember {
         let twoLines = widest.contains("\n")
         let lineStyle = twoLines ? [.font: NSFont.monospacedDigitSystemFont(ofSize: 9, weight: .medium),
                                     .foregroundColor: NSColor.labelColor] : big
-        let label = badge(m, icon: icon, font: .systemFont(ofSize: 9, weight: .bold), height: 13, level: history.last, ink: inks.first)
-        let labelW = parts.contains(.label) ? max(icon == nil ? 20 : 0, ceil(label.size.width)) : 0
+        let usual = badge(m, icon: icon, font: .systemFont(ofSize: 9, weight: .bold), height: 13, level: history.last, ink: inks.first)
+        // La place des deux libellés, avec ou sans charge, est réservée d'avance.
+        let plugged = m == .battery ? chargeBadge(height: 13) : usual, label = charging ? plugged : usual
+        let labelW = parts.contains(.label) ? max(icon == nil ? 20 : 0, ceil(max(usual.size.width, plugged.size.width))) : 0
         let colsW = parts.contains(.columns) ? graphW : 0
         let textW = ceil((widest as NSString).size(withAttributes: lineStyle).width)
         let quality = m == .band ? link : nil, dotW: CGFloat = quality == nil ? 0 : 11
@@ -301,7 +309,7 @@ enum Ember {
         let total = max(minWidth, widths.reduce(0, +) + gap * CGFloat(max(0, widths.count - 1)))
         let img = NSImage(size: NSSize(width: max(total, 1), height: 18), flipped: false) { _ in
             var x: CGFloat = 0
-            if labelW > 0 { faded(dim) { label.draw(NSPoint(x: 0, y: icon == nil ? 3.5 : 2.5)) }; x = labelW + gap }
+            if labelW > 0 { faded(dim) { label.draw(NSPoint(x: m == .battery && icon != nil ? (labelW - label.size.width) / 2 : 0, y: icon == nil && !charging ? 3.5 : 2.5)) }; x = labelW + gap }
             if colsW > 0 {
                 let area = NSRect(x: x, y: 2, width: colsW, height: 14)
                 if m == .band { splitColumns(split, count: bars, in: area, gap: density.gap) }
@@ -309,13 +317,16 @@ enum Ember {
             }
             if valueW > 0 {
                 if let quality { dot(quality, at: NSPoint(x: total - valueW + 3.5, y: 9)) }
+                // Sans libellé, un petit éclair précède la valeur, dans la place qu'elle laisse libre.
+                let bolt = charging && labelW == 0 ? badge(m, icon: "bolt.fill", font: .systemFont(ofSize: 9), height: 9, level: nil, ink: nil, color: .systemGreen) : nil
+                if let bolt { bolt.draw(NSPoint(x: total - valueW, y: 4.5)) }
                 let lines = value.components(separatedBy: "\n")
                 for (i, l) in lines.enumerated() {
-                    var text = number(l, lineStyle[.font] as! NSFont, i < inks.count ? inks[i] : nil), room = textW
+                    var text = number(l, lineStyle[.font] as! NSFont, i < inks.count ? inks[i] : nil), room = textW - (bolt.map { $0.size.width + 1 } ?? 0)
                     let y = { (h: CGFloat) -> CGFloat in lines.count == 1 ? (18 - h) / 2 : (i == 0 ? 8 : -1) }
                     if lineColor(l) != nil, text.length > 2 {   // flèche fixe à gauche, nombre calé à droite
                         let arrow = text.attributedSubstring(from: NSRange(location: 0, length: 2))
-                        arrow.draw(at: NSPoint(x: total - textW, y: y(arrow.size().height)))
+                        faded(dim) { arrow.draw(at: NSPoint(x: total - textW, y: y(arrow.size().height))) }
                         room -= arrow.size().width
                         text = text.attributedSubstring(from: NSRange(location: 2, length: text.length - 2))
                     }

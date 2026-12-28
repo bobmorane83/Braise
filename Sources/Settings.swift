@@ -4,7 +4,9 @@ import ServiceManagement
 /// Case à cocher discrète : contour fin, simple coche.
 final class EmberCheck: NSButton {
     var onToggle: ((Bool) -> Void)?
-    init(_ label: String) {
+    private let caption: String
+    init(_ label: String, caption: String) {
+        self.caption = caption
         super.init(frame: NSRect(x: 0, y: 0, width: 26, height: 26))
         setButtonType(.switch)
         title = ""
@@ -14,13 +16,15 @@ final class EmberCheck: NSButton {
     }
     required init?(coder: NSCoder) { fatalError() }
     @objc private func flip() { onToggle?(state == .on) }
-    override var intrinsicContentSize: NSSize { NSSize(width: 26, height: 26) }
+    private func words(_ c: NSColor) -> NSAttributedString { styled(caption, 13, .regular, c) }
+    override var intrinsicContentSize: NSSize { NSSize(width: 32 + ceil(words(.labelColor).size().width), height: 26) }
     override var focusRingMaskBounds: NSRect { box }
     override func drawFocusRingMask() { NSBezierPath(roundedRect: box, xRadius: 4, yRadius: 4).fill() }
-    private var box: NSRect { NSRect(x: bounds.midX - 7, y: bounds.midY - 7, width: 14, height: 14) }
+    private var box: NSRect { NSRect(x: 4, y: bounds.midY - 7, width: 14, height: 14) }
 
     override func draw(_ dirtyRect: NSRect) {
-        let fade: CGFloat = isEnabled ? 1 : 0.35, on = state == .on
+        let fade: CGFloat = isEnabled ? 1 : 0.35, on = state == .on, t = words(isEnabled ? .labelColor : .tertiaryLabelColor)
+        t.draw(at: NSPoint(x: 28, y: bounds.midY - t.size().height / 2))
         let shape = NSBezierPath(roundedRect: box.insetBy(dx: 0.5, dy: 0.5), xRadius: 3.5, yRadius: 3.5)
         if on || isHighlighted {
             NSColor.labelColor.withAlphaComponent(0.10 * fade).setFill()
@@ -146,13 +150,61 @@ final class Preview: NSView {
     }
 }
 
-/// Mesure en direct à gauche d'une ligne : mini-colonnes et valeur.
+/// Une ligne de la liste : le nom de l'info et son dessin exact dans la barre, estompé si elle n'y est pas.
+final class ItemCell: NSButton {
+    let slot: Slot?
+    var onPick: (() -> Void)?, onMove: ((Int) -> Void)?
+    var isOn = false { didSet { state = isOn ? .on : .off; needsDisplay = true } }
+    private var picture: NSImage?, shown = true
+    private let name: String
+    init(_ slot: Slot?, _ name: String) {
+        (self.slot, self.name) = (slot, name)
+        super.init(frame: .zero)
+        setButtonType(.radio)
+        title = ""
+        setAccessibilityLabel(name)
+        target = self
+        action = #selector(pick)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    /// `shown` : présente dans la barre.
+    func show(_ i: NSImage?, shown: Bool) {
+        (picture, self.shown) = (i, shown)
+        needsDisplay = true
+    }
+    /// Échelle du dessin ; 1 = taille réelle.
+    var scale: CGFloat { picture.map { min(1, (bounds.width - 134) / $0.size.width) } ?? 1 }
+    @objc private func pick() { onPick?() }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override var focusRingMaskBounds: NSRect { bounds }
+    override func drawFocusRingMask() { NSBezierPath(roundedRect: bounds, xRadius: 8, yRadius: 8).fill() }
+    override func keyDown(with e: NSEvent) {
+        switch e.keyCode {
+        case 125: onMove?(1)
+        case 126: onMove?(-1)
+        default: super.keyDown(with: e)
+        }
+    }
+    override func draw(_ dirtyRect: NSRect) {
+        if isOn || isHighlighted {
+            NSColor.labelColor.withAlphaComponent(isOn ? 0.12 : 0.06).setFill()
+            NSBezierPath(roundedRect: bounds.insetBy(dx: 0, dy: 1), xRadius: 8, yRadius: 8).fill()
+        }
+        let t = styled(name, 13, isOn ? .semibold : .medium, shown ? .labelColor : .secondaryLabelColor)
+        t.draw(at: NSPoint(x: 10, y: bounds.midY - t.size().height / 2))
+        guard let p = picture else { return }
+        let k = scale, r = NSRect(x: bounds.maxX - 10 - p.size.width * k, y: bounds.midY - p.size.height * k / 2, width: p.size.width * k, height: p.size.height * k)
+        p.draw(in: r, from: .zero, operation: .sourceOver, fraction: shown ? 1 : 0.35, respectFlipped: true, hints: nil)
+    }
+}
+
+/// Graphe en direct, en tête de fiche.
 private final class LiveCell: NSView {
     var history: [Double] = [], split: [Ember.Split]?, inverted = false, density = Density.normal
     override func draw(_ dirtyRect: NSRect) {
-        let area = NSRect(x: 0, y: 7, width: 28, height: 14)
-        if let split { Ember.splitColumns(split, count: density.count(in: 28), in: area, gap: density.gap) }
-        else { Ember.columns(history, count: density.count(in: 28), in: area, gap: density.gap, inverted: inverted) }
+        let area = bounds, count = min(Density.samples, density.count(in: bounds.width))
+        if let split { Ember.splitColumns(split, count: count, in: area, gap: density.gap) }
+        else { Ember.columns(history, count: count, in: area, gap: density.gap, inverted: inverted) }
     }
 }
 
@@ -161,19 +213,22 @@ final class SettingsController: NSObject, NSWindowDelegate {
     let window: NSWindow
     var onClose: (() -> Void)?
     /// Quand clignoter : sous ou sur, et le seuil.
-    private struct AlertRule { let side = NSPopUpButton(), level = NSTextField(), step = NSStepper() }
-    private struct Row { let slot: Slot; let live: LiveCell; let value: NSTextField; let bar: EmberCheck; let panel: EmberCheck?; let inBubble: EmberCheck?; let alert: EmberCheck?; let rule: AlertRule?; let icon: NSPopUpButton; let parts: [(Parts, EmberCheck)] }
-    private var rows: [Row] = []
+    private struct AlertRule {
+        let side = NSPopUpButton(), level = NSTextField(), step = NSStepper(), pace = NSPopUpButton(), delay = NSTextField(), delayStep = NSStepper()
+        let inPanel: EmberCheck, labels: [NSTextField]
+        func owns(_ c: NSControl) -> Bool { [side, level, step, pace, delay, delayStep].contains { $0 === c } }
+    }
+    private struct Row { let slot: Slot; let sheet: NSView; let live: LiveCell; let value: NSTextField; let bar: EmberCheck; let panel: EmberCheck?; let inBubble: EmberCheck?; let alert: EmberCheck?; let rule: AlertRule?; let icon: NSPopUpButton; let graphWidth: NSPopUpButton; let density: NSPopUpButton; let parts: [(Parts, EmberCheck)] }
+    private var rows: [Row] = [], cells: [ItemCell] = []
+    private let general = Card()
     let preview = Preview()
     private let hint = NSTextField(labelWithString: "")
-    private let rate = NSPopUpButton(), graphWidth = NSPopUpButton(), density = NSPopUpButton()
+    private let rate = NSPopUpButton()
     private let backdrop = NSPopUpButton(), well = NSColorWell()
     private let palette = NSPopUpButton(), calm = NSColorWell(), busy = NSColorWell(), link = NSPopUpButton(), language = NSPopUpButton(), bubble = NSPopUpButton()
     private let spacing = NSSlider(), spacingValue = NSTextField(labelWithString: "")
-    private let pace = NSPopUpButton()
-    private lazy var dividersLabel = text(tr("Séparateur", "Divider"), 13)
-    private let login = EmberCheck(tr("Ouvrir au démarrage", "Open at login")), compact = EmberCheck(tr("Mode compact", "Compact mode")), dividers = EmberCheck(tr("Séparateur", "Divider"))
-    private static let width: CGFloat = 988
+    private let login = EmberCheck(tr("Ouvrir au démarrage", "Open at login"), caption: tr("Ouvrir au démarrage du Mac", "Open at login")), compact = EmberCheck(tr("Mode compact", "Compact mode"), caption: tr("Mode compact", "Compact mode")), dividers = EmberCheck(tr("Séparateur", "Divider"), caption: tr("Séparateur", "Divider"))
+    private static let width: CGFloat = 830
 
     init(_ c: Config) {
         config = c
@@ -184,6 +239,7 @@ final class SettingsController: NSObject, NSWindowDelegate {
         window.delegate = self
         build()
         sync()
+        select(config.bar[0])
     }
     func windowWillClose(_ n: Notification) {
         window.makeFirstResponder(nil)   // valide une saisie en cours
@@ -198,7 +254,7 @@ final class SettingsController: NSObject, NSWindowDelegate {
     }
 
     private func build() {
-        let page = Page(), pad: CGFloat = 18, inner = Self.width - 2 * pad, rowH: CGFloat = 29
+        let page = Page(), pad: CGFloat = 18, inner = Self.width - 2 * pad
         func put(_ v: NSView, in p: NSView, _ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat) {
             v.frame = NSRect(x: x, y: y, width: w, height: h)
             p.addSubview(v)
@@ -211,90 +267,75 @@ final class SettingsController: NSObject, NSWindowDelegate {
         hint.textColor = .secondaryLabelColor
         put(hint, in: page, pad + 4, y, inner - 8, 16); y += 26
 
-        let xs: [CGFloat] = [308, 366, 422, 478, 534, 596, 654, 706, 758, 816]   // centres des cases
-        for (k, x) in xs.enumerated() {
-            let t = [tr("Barre", "Bar"), tr("Panneau", "Panel"), tr("Bulle", "Bubble"), tr("Libellé", "Label"), tr("Icône", "Icon"), tr("Colonnes", "Graph"), tr("Valeur", "Value"), tr("Empilé", "Stacked"), tr("Teinté", "Tinted"), tr("Attention", "Alert")][k]
-            let l = text(t, 11, .semibold, .secondaryLabelColor)
-            l.alignment = .center
-            if k == 9 { l.toolTip = tr("Fait clignoter le libellé et la valeur dans la barre, sous ou sur le pourcentage choisi", "Blinks the label and value in the bar, below or above the chosen percentage") }
-            if k == 8 { l.toolTip = tr("Colore les chiffres selon leur niveau, avec le thème des graphes", "Colors the numbers by level, using the graph theme") }
-            if k == 4 { l.toolTip = tr("Remplace le texte du libellé par une icône", "Replaces the label text with an icon") }
-            if k == 2 { l.toolTip = tr("Au survol de la barre : l'appli la plus gourmande, ou le point d'accès pour le Wi-Fi", "On hover: the top app, or the access point for Wi-Fi") }
-            if k == 7 { l.toolTip = tr("Place la valeur sous le libellé", "Puts the value below the label") }
-            put(l, in: page, pad + (k == 9 ? 871 : x) - 35, y, 70, 16)   // Attention : quatre contrôles, titre au milieu
+        // À gauche, chaque info telle qu'elle est dans la barre ; à droite, la fiche de celle qu'on choisit.
+        let rowH: CGFloat = 38, listW: CGFloat = 344, gap: CGFloat = 12, height = CGFloat(Slot.all.count + 1) * rowH + 22
+        let list = Card()
+        put(list, in: page, pad, y, listW, height)
+        func add(_ slot: Slot?, _ title: String, _ top: CGFloat) {
+            let c = ItemCell(slot, title)
+            c.onPick = { [unowned self] in self.select(slot) }
+            c.onMove = { [unowned self] step in self.move(step) }
+            put(c, in: list, 6, top, listW - 12, rowH)
+            cells.append(c)
         }
-        put(text(tr("Informations", "Items"), 11, .semibold, .secondaryLabelColor), in: page, pad + 14, y, 200, 16)
-        y += 20
-        let table = Card()
-        put(table, in: page, pad, y, inner, CGFloat(Slot.all.count) * rowH + 12)
-        for (i, s) in Slot.all.enumerated() {
-            let ry = 6 + CGFloat(i) * rowH, ok = config.has(s)
-            let live = LiveCell()
-            live.inverted = s.metric?.lowIsHot ?? false
-            put(live, in: table, 14, ry, 28, 28)
-            put(text(s.title, 13, .medium, ok ? .labelColor : .tertiaryLabelColor), in: table, 54, ry + 5, 130, 18)
-            let value = text(ok ? "–" : tr("absent de ce Mac", "not on this Mac"), 11.5, .regular, ok ? .secondaryLabelColor : .tertiaryLabelColor)
+        for (i, s) in Slot.all.enumerated() { add(s, s.title, 6 + CGFloat(i) * rowH) }
+        let line = NSBox()
+        line.boxType = .separator
+        put(line, in: list, 16, 10 + CGFloat(Slot.all.count) * rowH, listW - 32, 1)
+        add(nil, tr("Général", "General"), 16 + CGFloat(Slot.all.count) * rowH)
+
+        let sheetX = pad + listW + gap, sheetW = inner - listW - gap
+        func sheet() -> Card {
+            let c = Card()
+            c.isHidden = true
+            put(c, in: page, sheetX, y, sheetW, height)
+            return c
+        }
+        func section(_ t: String, in p: NSView, _ top: CGFloat) {
+            put(text(t, 11, .semibold, .secondaryLabelColor), in: p, 18, top, sheetW - 36, 16)
+        }
+        for s in Slot.all {
+            let ok = config.has(s), card = sheet(), live = LiveCell()
+            put(text(s.title, 16, .semibold), in: card, 18, 14, 190, 22)
+            let value = text(ok ? "–" : tr("absent de ce Mac", "not on this Mac"), 14, .medium, ok ? .labelColor : .tertiaryLabelColor)
             value.alignment = .right
-            put(value, in: table, 150, ry + 6, 140, 17)
-            func check(_ what: String, _ x: CGFloat, _ f: @escaping (Bool) -> Void) -> EmberCheck {
-                let c = EmberCheck(s.title + tr(" : ", ": ") + what)
+            put(value, in: card, 170, 15, sheetW - 188, 20)
+            live.inverted = s.metric?.lowIsHot ?? false
+            put(live, in: card, 18, 46, sheetW - 36, 40)
+            var top: CGFloat = 102
+            func check(_ caption: String, _ help: String? = nil, x: CGFloat = 14, _ f: @escaping (Bool) -> Void) -> EmberCheck {
+                let c = EmberCheck(s.title + tr(" : ", ": ") + caption.lowercased(), caption: caption)
                 c.isEnabled = ok
+                c.toolTip = help
                 c.onToggle = f
-                put(c, in: table, x - 13, ry + 1, 26, 26)
+                put(c, in: card, x, top, c.intrinsicContentSize.width, 26)
+                top += 28
                 return c
             }
-            let bar = check(tr("dans la barre", "in the bar"), xs[0]) { [unowned self] on in
+            section(tr("Afficher", "Show"), in: card, top); top += 20
+            let bar = check(tr("Dans la barre des menus", "In the menu bar")) { [unowned self] on in
                 self.config.bar = on ? self.config.bar + [s] : self.config.bar.filter { $0 != s }
             }
             let panel = s.metric.map { m in
-                check(tr("dans le panneau", "in the panel"), xs[1]) { [unowned self] on in
+                check(tr("Dans le panneau", "In the panel"), tr("La tuile du panneau qui s'ouvre au clic", "The tile in the panel that opens on click")) { [unowned self] on in
                     self.config.panel = on ? self.config.panel + [m] : self.config.panel.filter { $0 != m }
                 }
             }
             let inBubble = s.metric.flatMap { m in
-                !m.hasBubble ? nil : check(tr("dans la bulle", "in the bubble"), xs[2]) { [unowned self] on in
+                !m.hasBubble ? nil : check(m == .wifi ? tr("Dans la bulle au survol : point d'accès", "In the hover bubble: access point") : tr("Dans la bulle au survol : appli la plus gourmande", "In the hover bubble: top app")) { [unowned self] on in
                     self.config.bubbleMetrics = on ? self.config.bubbleMetrics + [m] : self.config.bubbleMetrics.filter { $0 != m }
                 }
             }
-            let alert = s.metric.flatMap { m in
-                !m.hasPercent ? nil : check(tr("clignote selon le seuil", "blinks at the threshold"), xs[9]) { [unowned self] on in
-                    self.config.alerts = on ? self.config.alerts + [m] : self.config.alerts.filter { $0 != m }
-                }
-            }
-            let rule = alert.map { _ in AlertRule() }
-            if let a = rule {
-                a.side.addItems(withTitles: [tr("sous", "below"), tr("sur", "above")])
-                a.side.isBordered = false
-                a.side.font = .systemFont(ofSize: 12)
-                a.side.target = self; a.side.action = #selector(alertSideChanged(_:))
-                a.side.toolTip = tr("Clignote sous ou sur ce pourcentage", "Blinks below or above this percentage")
-                a.side.setAccessibilityLabel(s.title + tr(" : sous ou sur le seuil", ": below or above the threshold"))
-                put(a.side, in: table, 830, ry + 3, 62, 22)
-                a.level.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
-                a.level.alignment = .right
-                a.level.isBordered = false
-                a.level.drawsBackground = false
-                a.level.cell?.sendsActionOnEndEditing = true
-                a.level.target = self; a.level.action = #selector(alertTyped(_:))
-                a.level.toolTip = tr("Seuil : clique pour saisir une valeur de 0 à 100", "Threshold: click to type a value from 0 to 100")
-                a.level.setAccessibilityLabel(s.title + tr(" : seuil", ": threshold"))
-                put(a.level, in: table, 888, ry + 6, 42, 17)
-                a.step.minValue = Double(Config.alertLevels.lowerBound)
-                a.step.maxValue = Double(Config.alertLevels.upperBound)
-                a.step.valueWraps = false
-                a.step.controlSize = .small
-                a.step.target = self; a.step.action = #selector(alertStepped(_:))
-                a.step.setAccessibilityLabel(s.title + tr(" : seuil", ": threshold"))
-                put(a.step, in: table, 931, ry + 4, 15, 21)
-            }
-            let parts: [(Parts, EmberCheck)] = [(.label, tr("libellé", "label"), 3), (.columns, tr("colonnes", "graph"), 5), (.value, tr("valeur", "value"), 6), (.stacked, tr("valeur sous le libellé", "value below the label"), 7), (.tinted, tr("chiffres colorés selon leur niveau", "numbers colored by level"), 8)].map { p, n, k in
-                (p, check(n, xs[k]) { [unowned self] on in
+            top += 10
+            section(tr("Contenu dans la barre", "Content in the bar"), in: card, top); top += 20
+            let iconTop = top
+            let parts: [(Parts, EmberCheck)] = [(.label, tr("Libellé", "Label")), (.columns, tr("Graphe", "Graph")), (.value, tr("Valeur", "Value")),
+                                                (.stacked, tr("Valeur sous le libellé", "Value below the label")), (.tinted, tr("Chiffres colorés selon leur niveau", "Numbers colored by level"))].map { p, n in
+                (p, check(n) { [unowned self] on in
                     self.config.setParts(on ? self.config.parts(s).union(p) : self.config.parts(s).subtracting(p), s)
                 })
             }
             let icon = NSPopUpButton()
-            icon.isBordered = false
-            icon.imagePosition = .imageOnly
             for (v, name) in [("", tr("Texte", "Text"))] + (s.metric?.icons.map { ($0.symbol, $0.name) } ?? [("auto", tr("Icône", "Icon"))]) {
                 icon.addItem(withTitle: name)
                 icon.lastItem?.representedObject = v
@@ -305,53 +346,112 @@ final class SettingsController: NSObject, NSWindowDelegate {
             icon.target = self; icon.action = #selector(iconChanged(_:))
             icon.toolTip = s == .auto ? tr("Texte, ou icône de la mesure affichée", "Text, or the icon of the item shown") : tr("Texte ou icône à afficher comme libellé", "Text or icon to show as the label")
             icon.setAccessibilityLabel(s.title + tr(" : icône", ": icon"))
-            put(icon, in: table, xs[4] - 28, ry + 2, 56, 24)
-            rows.append(Row(slot: s, live: live, value: value, bar: bar, panel: panel, inBubble: inBubble, alert: alert, rule: rule, icon: icon, parts: parts))
-        }
-        y += table.frame.height + 14
-
-        let general = Card()
-        put(general, in: page, pad, y, inner, 218)
-        put(text(tr("Rafraîchissement", "Refresh"), 13), in: general, 14, 14, 130, 18)
-        rate.addItems(withTitles: [tr("1 seconde", "1 second"), tr("2 secondes", "2 seconds"), tr("5 secondes", "5 seconds")])
-        rate.target = self; rate.action = #selector(rateChanged)
-        put(rate, in: general, 152, 10, 140, 26)
-        put(text(tr("Largeur des graphes", "Graph width"), 13), in: general, 658, 14, 140, 18)
-        graphWidth.addItems(withTitles: [tr("Petite", "Small"), tr("Moyenne", "Medium"), tr("Grande", "Large")])
-        graphWidth.target = self; graphWidth.action = #selector(widthChanged)
-        put(graphWidth, in: general, 802, 10, 138, 26)
-        put(text(tr("Densité des graphes", "Graph density"), 13), in: general, 14, 82, 130, 18)
-        density.addItems(withTitles: Density.allCases.map(\.title))
-        density.target = self; density.action = #selector(densityChanged)
-        density.toolTip = tr("Plus de colonnes, plus fines, dans la même largeur : l'historique affiché est plus long.", "More, thinner bars in the same width: shows a longer history.")
-        put(density, in: general, 152, 78, 140, 26)
-        put(text(tr("Qualité de liaison", "Link quality"), 13), in: general, 658, 82, 140, 18)
-        for m in LinkMode.allCases { link.addItem(withTitle: m.title) }
-        link.target = self; link.action = #selector(linkChanged)
-        link.toolTip = tr("Point de couleur devant les débits de la bande passante. « Internet » envoie un ping à \(LinkProbe.host) toutes les 5 secondes.", "Colored dot next to the bandwidth values. “Internet” pings \(LinkProbe.host) every 5 seconds.")
-        put(link, in: general, 802, 78, 138, 26)
-        put(text(tr("Couleur des graphes", "Graph colors"), 13), in: general, 14, 116, 136, 18)
-        for t in Ember.themes {
-            palette.addItem(withTitle: Ember.title(t.name))
-            palette.lastItem?.image = NSImage(size: NSSize(width: 26, height: 12), flipped: false) { r in
-                let p = Ember.palette(t.name)
-                for (i, h) in [5.0, 7, 9, 12].enumerated() {
-                    Ember.color(Double(i) / 3, in: p).setFill()
-                    NSBezierPath(roundedRect: NSRect(x: r.minX + 2 + CGFloat(i) * 6, y: r.minY, width: 4, height: h), xRadius: 2, yRadius: 2).fill()
-                }
-                return true
+            put(icon, in: card, sheetW - 198, iconTop, 180, 26)
+            let graphWidth = NSPopUpButton(), density = NSPopUpButton()
+            graphWidth.addItems(withTitles: [tr("Petite largeur", "Small width"), tr("Largeur moyenne", "Medium width"), tr("Grande largeur", "Large width")])
+            density.addItems(withTitles: Density.allCases.map { tr("Densité ", "") + $0.title.lowercased() + tr("", " density") }.map { $0.prefix(1).uppercased() + $0.dropFirst() })
+            for (p, action, name) in [(graphWidth, #selector(widthChanged(_:)), tr(" : largeur du graphe", ": graph width")), (density, #selector(densityChanged(_:)), tr(" : densité du graphe", ": graph density"))] {
+                p.identifier = NSUserInterfaceItemIdentifier(s.key)
+                p.target = self; p.action = action
+                p.setAccessibilityLabel(s.title + name)
             }
+            graphWidth.toolTip = tr("Largeur du graphe dans la barre", "Width of the graph in the bar")
+            density.toolTip = tr("Plus de colonnes, plus fines, dans la même largeur : l'historique affiché est plus long. Vaut aussi pour la tuile du panneau.", "More, thinner bars in the same width: shows a longer history. Also applies to the panel tile.")
+            put(graphWidth, in: card, sheetW - 332, iconTop + 28, 150, 26)
+            put(density, in: card, sheetW - 178, iconTop + 28, 160, 26)
+            if s == .metric(.band) {
+                put(text(tr("Qualité de liaison", "Link quality"), 13), in: card, 40, top + 5, 182, 18)
+                for m in LinkMode.allCases { link.addItem(withTitle: m.title) }
+                link.target = self; link.action = #selector(linkChanged)
+                link.toolTip = tr("Point de couleur devant les débits. « Internet » envoie un ping à \(LinkProbe.host) toutes les 5 secondes.", "Colored dot next to the speeds. “Internet” pings \(LinkProbe.host) every 5 seconds.")
+                link.setAccessibilityLabel(tr("Qualité de liaison", "Link quality"))
+                put(link, in: card, sheetW - 198, top, 180, 26)
+                top += 28
+            }
+
+            var alert: EmberCheck?, rule: AlertRule?
+            top += 10
+            section(tr("Attention", "Alert"), in: card, top); top += 20
+            if s == .auto {
+                put(text(tr("Clignote selon le réglage de l'info affichée.", "Blinks according to the settings of the item shown."), 13, .regular, .secondaryLabelColor), in: card, 18, top + 4, sheetW - 36, 18)
+            }
+            if let m = s.metric {
+                let at = top
+                alert = check(m == .disk ? tr("Si l'espace libre est", "Blink if free space is") : tr("Clignoter si la valeur est", "Blink if the value is"), tr("Fait clignoter le libellé et la valeur dans la barre, sous ou sur le seuil choisi", "Blinks the label and value in the bar, below or above the chosen threshold")
+                              + (m == .band ? tr(". Compte le plus rapide des deux sens.", ". Uses the faster of the two directions.") : "")) { [unowned self] on in
+                    if on, !self.inBar(m) { self.config.setAlertInPanel(true, m) }   // sinon elle ne clignoterait nulle part
+                    self.config.alerts = on ? self.config.alerts + [m] : self.config.alerts.filter { $0 != m }
+                }
+                let labels = [text(tr("Attendre avant de clignoter", "Wait before blinking"), 13), text(tr("Rythme", "Speed"), 13)]
+                let delayTop = top, paceTop = top + 28
+                for (l, t) in zip(labels, [delayTop, paceTop]) { put(l, in: card, 40, t + 5, 182, 18) }
+                top += 56
+                let inPanel = check(tr("Pastille clignotante dans le panneau", "Blinking dot in the panel"), x: 38) { [unowned self] on in self.config.setAlertInPanel(on, m) }
+                let a = AlertRule(inPanel: inPanel, labels: labels)
+                rule = a
+                a.side.addItems(withTitles: [tr("sous", "below"), tr("sur", "above")])
+                a.side.target = self; a.side.action = #selector(alertSideChanged(_:))
+                a.side.toolTip = tr("Clignote sous ou sur ce seuil", "Blinks below or above this threshold")
+                a.side.setAccessibilityLabel(s.title + tr(" : sous ou sur le seuil", ": below or above the threshold"))
+                put(a.side, in: card, sheetW - 224, at, 84, 26)
+                a.level.font = .monospacedDigitSystemFont(ofSize: 13, weight: .regular)
+                a.level.alignment = .right
+                a.level.bezelStyle = .roundedBezel
+                a.level.cell?.sendsActionOnEndEditing = true
+                a.level.target = self; a.level.action = #selector(alertTyped(_:))
+                a.level.toolTip = m == .disk ? tr("Seuil : saisis une taille, par exemple 50 ou 1 To", "Threshold: type a size, for example 50 or 1 TB")
+                    : m.alert.digits == nil ? tr("Seuil : saisis un débit, par exemple 2,5 ou 500 Ko/s", "Threshold: type a speed, for example 2.5 or 500 KB/s")
+                    : tr("Seuil : saisis une valeur de 0 à \(Int(m.alert.range.upperBound))", "Threshold: type a value from 0 to \(Int(m.alert.range.upperBound))")
+                a.level.setAccessibilityLabel(s.title + tr(" : seuil", ": threshold"))
+                put(a.level, in: card, sheetW - 134, at + 1, 92, 24)
+                a.step.minValue = m.alert.range.lowerBound
+                a.step.maxValue = m.alert.range.upperBound
+                a.step.increment = m.alert.step
+                a.step.valueWraps = false
+                a.step.target = self; a.step.action = #selector(alertStepped(_:))
+                a.step.setAccessibilityLabel(s.title + tr(" : seuil", ": threshold"))
+                put(a.step, in: card, sheetW - 38, at, 20, 26)
+                let help = tr("Clignote seulement si le seuil est passé depuis ce temps, sans interruption. 0 : tout de suite.", "Blinks only once the threshold has been crossed for this long, without a break. 0: right away.")
+                a.delay.font = .monospacedDigitSystemFont(ofSize: 13, weight: .regular)
+                a.delay.alignment = .right
+                a.delay.bezelStyle = .roundedBezel
+                a.delay.cell?.sendsActionOnEndEditing = true
+                a.delay.target = self; a.delay.action = #selector(delayTyped(_:))
+                a.delay.toolTip = help
+                a.delay.setAccessibilityLabel(s.title + tr(" : délai en secondes", ": delay in seconds"))
+                put(a.delay, in: card, sheetW - 134, delayTop + 1, 92, 24)
+                a.delayStep.maxValue = Double(Config.alertDelays.upperBound)
+                a.delayStep.valueWraps = false
+                a.delayStep.target = self; a.delayStep.action = #selector(delayStepped(_:))
+                a.delayStep.setAccessibilityLabel(s.title + tr(" : délai en secondes", ": delay in seconds"))
+                put(a.delayStep, in: card, sheetW - 38, delayTop, 20, 26)
+                a.pace.addItems(withTitles: Pace.allCases.map(\.title))
+                a.pace.target = self; a.pace.action = #selector(paceChanged(_:))
+                a.pace.toolTip = tr("Reste allumé pendant cette durée, puis s'éteint 300 ms", "Stays on for this long, then goes off for 300 ms")
+                a.pace.setAccessibilityLabel(s.title + tr(" : rythme", ": speed"))
+                put(a.pace, in: card, sheetW - 198, paceTop, 180, 26)
+            }
+            rows.append(Row(slot: s, sheet: card, live: live, value: value, bar: bar, panel: panel, inBubble: inBubble, alert: alert, rule: rule, icon: icon, graphWidth: graphWidth, density: density, parts: parts))
         }
-        palette.addItem(withTitle: tr("Personnalisé", "Custom"))
-        palette.target = self; palette.action = #selector(paletteChanged)
-        put(palette, in: general, 152, 112, 140, 26)
-        for (w, x, name) in [(calm, 304.0, tr("Calme", "Calm")), (busy, 404.0, tr("Chargé", "Busy"))] {
-            w.target = self; w.action = #selector(paletteWellChanged)
-            w.setAccessibilityLabel(tr("Couleur des graphes : ", "Graph color: ") + name.lowercased())
-            put(w, in: general, x, 113, 44, 24)
-            put(text(name, 11, .regular, .secondaryLabelColor), in: general, x + 50, 118, 48, 16)
+
+        put(general, in: page, sheetX, y, sheetW, height)
+        put(text(tr("Général", "General"), 16, .semibold), in: general, 18, 14, sheetW - 36, 22)
+        var top: CGFloat = 48
+        let controlX: CGFloat = 176
+        func setting(_ name: String, _ control: NSControl, _ action: Selector, _ w: CGFloat = 160, help: String? = nil) {
+            put(text(name, 13), in: general, 18, top + 4, controlX - 24, 18)
+            control.target = self; control.action = action
+            control.toolTip = help
+            control.setAccessibilityLabel(name)
+            put(control, in: general, controlX, top, w, 26)
+            top += 34
         }
-        put(text(tr("Fond des icônes", "Icon background"), 13), in: general, 14, 48, 130, 18)
+        language.addItems(withTitles: Language.allCases.map(\.title))
+        setting(tr("Langue", "Language"), language, #selector(languageChanged), help: tr("« Automatique » suit la langue du Mac.", "“Automatic” follows your Mac’s language."))
+        rate.addItems(withTitles: [tr("1 seconde", "1 second"), tr("2 secondes", "2 seconds"), tr("5 secondes", "5 seconds")])
+        setting(tr("Rafraîchissement", "Refresh"), rate, #selector(rateChanged))
+
+        top += 10
         backdrop.addItem(withTitle: tr("Aucun", "None"))
         for b in Ember.backgrounds {
             backdrop.addItem(withTitle: Ember.title(b.name))
@@ -365,58 +465,76 @@ final class SettingsController: NSObject, NSWindowDelegate {
             }
         }
         backdrop.addItem(withTitle: tr("Personnalisé", "Custom"))
-        backdrop.target = self; backdrop.action = #selector(backdropChanged)
-        put(backdrop, in: general, 152, 44, 140, 26)
         NSColorPanel.shared.showsAlpha = true
         well.target = self; well.action = #selector(wellChanged)
         well.toolTip = tr("Choisir une autre couleur", "Choose another color")
         well.setAccessibilityLabel(tr("Couleur de fond des icônes", "Icon background color"))
-        put(well, in: general, 304, 45, 44, 24)
-        put(text(tr("Séparation", "Spacing"), 13), in: general, 658, 48, 76, 18)
+        put(well, in: general, controlX + 168, top + 1, 40, 24)
+        setting(tr("Fond des icônes", "Icon background"), backdrop, #selector(backdropChanged))
         spacing.minValue = Double(Config.gaps.lowerBound)
         spacing.maxValue = Double(Config.gaps.upperBound)
         spacing.trackFillColor = Ember.accent(0.4)
-        spacing.target = self; spacing.action = #selector(spacingChanged)
-        spacing.toolTip = tr("Écart entre les infos de la barre. 16 points : écart habituel de macOS.", "Gap between items in the bar. 16 points is the usual macOS gap.")
-        spacing.setAccessibilityLabel(tr("Séparation entre les infos", "Spacing between items"))
-        put(spacing, in: general, 742, 45, 150, 24)
         spacingValue.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
         spacingValue.textColor = .secondaryLabelColor
-        spacingValue.alignment = .right
-        put(spacingValue, in: general, 898, 49, 42, 17)
-        put(text(tr("Langue", "Language"), 13), in: general, 14, 150, 130, 18)
-        language.addItems(withTitles: Language.allCases.map(\.title))
-        language.target = self; language.action = #selector(languageChanged)
-        language.toolTip = tr("« Automatique » suit la langue du Mac.", "“Automatic” follows your Mac’s language.")
-        put(language, in: general, 152, 146, 140, 26)
+        put(spacingValue, in: general, controlX + 170, top + 5, 60, 17)
+        setting(tr("Séparation", "Spacing"), spacing, #selector(spacingChanged), help: tr("Écart entre les infos de la barre. 16 points : écart habituel de macOS.", "Gap between items in the bar. 16 points is the usual macOS gap."))
         compact.onToggle = { [unowned self] on in self.config.compact = on }
         compact.toolTip = tr("Un seul fond pour toutes les infos et débits abrégés (« 12 M » pour 12 Mo/s).",
                              "A single background for all items and short speeds (“12 M” for 12 MB/s).")
-        put(compact, in: general, 653, 146, 26, 26)
-        put(text(tr("Mode compact", "Compact mode"), 13), in: general, 684, 150, 108, 18)
+        put(compact, in: general, 14, top, compact.intrinsicContentSize.width, 26)
         dividers.onToggle = { [unowned self] on in self.config.dividers = on }
         dividers.toolTip = tr("Trait fin entre les infos, en mode compact", "Thin line between items, in compact mode")
-        put(dividers, in: general, 797, 146, 26, 26)
-        put(dividersLabel, in: general, 828, 150, 112, 18)
-        put(text(tr("Bulle au survol", "Hover bubble"), 13), in: general, 14, 184, 130, 18)
+        put(dividers, in: general, controlX - 4, top, dividers.intrinsicContentSize.width, 26)
+        top += 34
+
+        top += 10
+        for t in Ember.themes {
+            palette.addItem(withTitle: Ember.title(t.name))
+            palette.lastItem?.image = NSImage(size: NSSize(width: 26, height: 12), flipped: false) { r in
+                let p = Ember.palette(t.name)
+                for (i, h) in [5.0, 7, 9, 12].enumerated() {
+                    Ember.color(Double(i) / 3, in: p).setFill()
+                    NSBezierPath(roundedRect: NSRect(x: r.minX + 2 + CGFloat(i) * 6, y: r.minY, width: 4, height: h), xRadius: 2, yRadius: 2).fill()
+                }
+                return true
+            }
+        }
+        palette.addItem(withTitle: tr("Personnalisé", "Custom"))
+        for (w, x, name) in [(calm, controlX + 168, tr("Calme", "Calm")), (busy, controlX + 214, tr("Chargé", "Busy"))] {
+            w.target = self; w.action = #selector(paletteWellChanged)
+            w.toolTip = name
+            w.setAccessibilityLabel(tr("Couleur des graphes : ", "Graph color: ") + name.lowercased())
+            put(w, in: general, x, top + 1, 40, 24)
+        }
+        setting(tr("Couleur des graphes", "Graph colors"), palette, #selector(paletteChanged))
+
+        top += 10
         bubble.addItems(withTitles: BubbleStyle.allCases.map(\.title))
-        bubble.target = self; bubble.action = #selector(bubbleChanged)
-        bubble.toolTip = tr("Quand la souris reste sur la barre. Choisis ici comment montrer les catégories, et lesquelles dans la colonne « Bulle ».",
-                            "When the pointer rests on the menu bar. Choose here how categories are shown, and which ones in the “Bubble” column.")
-        put(bubble, in: general, 152, 180, 140, 26)
+        setting(tr("Bulle au survol", "Hover bubble"), bubble, #selector(bubbleChanged),
+                help: tr("Quand la souris reste sur la barre. Choisis ici comment montrer les catégories, et lesquelles dans la fiche de chaque info.",
+                         "When the pointer rests on the menu bar. Choose here how categories are shown, and which ones on each item's page."))
         login.onToggle = { [unowned self] on in self.setLogin(on) }
-        put(login, in: general, 653, 180, 26, 26)
-        put(text(tr("Ouvrir au démarrage du Mac", "Open at login"), 13), in: general, 684, 184, 240, 18)
-        put(text(tr("Clignotement", "Blinking"), 13), in: general, 658, 116, 140, 18)
-        pace.addItems(withTitles: Pace.allCases.map(\.title))
-        pace.target = self; pace.action = #selector(paceChanged)
-        pace.toolTip = tr("Durée d'un clignotement complet", "Length of one full blink")
-        put(pace, in: general, 802, 112, 138, 26)
-        y += 218 + 18
+        put(login, in: general, 14, top, login.intrinsicContentSize.width, 26)
+        y += height + 18
 
         page.frame = NSRect(x: 0, y: 0, width: Self.width, height: y)
         window.setContentSize(page.frame.size)
         window.contentView = page
+    }
+
+    /// Montre la fiche d'une info ; nil = réglages généraux.
+    private(set) var selection: Slot?
+    func select(_ s: Slot?) {
+        window.makeFirstResponder(nil)   // valide une saisie en cours
+        selection = s
+        for r in rows { r.sheet.isHidden = r.slot != s }
+        general.isHidden = s != nil
+        for c in cells { c.isOn = c.slot == s }
+    }
+    private func move(_ step: Int) {
+        guard let i = cells.firstIndex(where: { $0.slot == selection }), cells.indices.contains(i + step) else { return }
+        select(cells[i + step].slot)
+        window.makeFirstResponder(cells[i + step])
     }
 
     /// Le libellé lui-même, en image, pour figurer dans la liste à côté des icônes.
@@ -436,6 +554,11 @@ final class SettingsController: NSObject, NSWindowDelegate {
         p.sendAction(p.action, to: p.target)
     }
 
+    /// Son libellé ou sa valeur sont dans la barre, sous son nom ou dans l'info automatique.
+    private func inBar(_ m: Metric) -> Bool {
+        config.bar.contains { s in (s == .metric(m) || s == .auto && AutoPicker.watched.contains(m)) && !config.parts(s).isDisjoint(with: [.label, .value]) }
+    }
+
     /// Recopie la configuration dans les contrôles.
     func sync() {
         let bar = config.bar, panel = config.panel
@@ -451,21 +574,29 @@ final class SettingsController: NSObject, NSWindowDelegate {
             if let p = r.panel { p.state = r.slot.metric.map(panel.contains) == true ? .on : .off }
             if let a = r.alert, let m = r.slot.metric {
                 a.state = config.alerts.contains(m) ? .on : .off
-                let own = on && !config.parts(r.slot).isDisjoint(with: [.label, .value])
-                let auto = bar.contains(.auto) && AutoPicker.watched.contains(m) && !config.parts(.auto).isDisjoint(with: [.label, .value])
-                a.isEnabled = config.has(r.slot) && (own || auto)
+                let tile = panel.contains(m)
+                a.isEnabled = config.has(r.slot) && (inBar(m) || tile)
                 if let u = r.rule {
                     u.side.selectItem(at: config.alertAbove(m) ? 1 : 0)
-                    if u.level.currentEditor() == nil { u.level.stringValue = percent(Double(config.alertLevel(m)) / 100) }
-                    u.step.integerValue = config.alertLevel(m)
+                    if u.level.currentEditor() == nil { u.level.stringValue = m.alert.text(config.alertLevel(m)) }
+                    u.step.doubleValue = config.alertLevel(m)
                     let live = a.isEnabled && a.state == .on
-                    for c in [u.side, u.level, u.step] as [NSControl] { c.isEnabled = live }
-                    u.level.textColor = live ? .labelColor : .tertiaryLabelColor
+                    if u.delay.currentEditor() == nil { u.delay.stringValue = "\(config.alertDelay(m)) s" }
+                    u.delayStep.integerValue = config.alertDelay(m)
+                    u.pace.selectItem(at: Pace.allCases.firstIndex(of: config.alertPace(m)) ?? 1)
+                    u.inPanel.state = config.alertInPanel(m) ? .on : .off
+                    for c in [u.side, u.level, u.step, u.delay, u.delayStep, u.pace] as [NSControl] { c.isEnabled = live }
+                    u.inPanel.isEnabled = live && tile
+                    for t in [u.level, u.delay] + u.labels { t.textColor = live ? .labelColor : .tertiaryLabelColor }
                 }
             }
             let parts = config.parts(r.slot), symbol = config.icon(r.slot, r.slot.metric ?? .cpu)
             r.icon.selectItem(at: r.slot == .auto ? (symbol == nil ? 0 : 1) : (r.slot.metric?.icons.firstIndex { $0.symbol == symbol }.map { $0 + 1 } ?? 0))
             r.icon.isEnabled = on && parts.contains(.label)
+            r.graphWidth.selectItem(at: [4, 8, 12].firstIndex(of: config.columns(r.slot)) ?? 1)
+            r.density.selectItem(at: config.density(r.slot).rawValue)
+            r.graphWidth.isEnabled = on && parts.contains(.columns)
+            r.density.isEnabled = r.graphWidth.isEnabled || r.slot.metric.map { panel.contains($0) && $0 != .disk && $0 != .battery } == true   // la tuile suit aussi
             for (p, c) in r.parts {
                 c.state = parts.contains(p) ? .on : .off
                 if p == .tinted {   // vaut aussi pour la tuile du panneau
@@ -483,8 +614,6 @@ final class SettingsController: NSObject, NSWindowDelegate {
             }
         }
         rate.selectItem(at: [1.0, 2.0, 5.0].firstIndex(of: config.interval) ?? 1)
-        graphWidth.selectItem(at: [4, 8, 12].firstIndex(of: config.columns) ?? 1)
-        density.selectItem(at: config.density.rawValue)
         language.selectItem(at: Language.allCases.firstIndex(of: config.language) ?? 0)
         link.selectItem(at: LinkMode.allCases.firstIndex(of: config.link) ?? 0)
         let key = config.palette ?? Ember.themes[0].name, p = Ember.palette(key)
@@ -492,13 +621,10 @@ final class SettingsController: NSObject, NSWindowDelegate {
         for (w, c) in [(calm, p[0]), (busy, p[2])] where Ember.hex(w.color) != Ember.hex(c) { w.color = c }
         if Int(spacing.doubleValue.rounded()) != config.gap { spacing.doubleValue = Double(config.gap) }
         spacingValue.stringValue = "\(config.spacing) pt"
-        pace.selectItem(at: Pace.allCases.firstIndex(of: config.alertPace) ?? 1)
-        pace.isEnabled = !config.alerts.isEmpty
         compact.state = config.compact ? .on : .off
         bubble.selectItem(at: BubbleStyle.allCases.firstIndex(of: config.bubble) ?? 0)
         dividers.state = config.dividers ? .on : .off
         dividers.isEnabled = config.compact && config.grouped
-        dividersLabel.textColor = config.compact && config.grouped ? .labelColor : .tertiaryLabelColor
         spacing.isEnabled = !(config.compact && config.grouped)   // l'écart compact est fixe
         if let h = config.background {
             backdrop.selectItem(at: (Ember.backgrounds.firstIndex { $0.hex == h } ?? Ember.backgrounds.count) + 1)
@@ -509,20 +635,21 @@ final class SettingsController: NSObject, NSWindowDelegate {
         login.state = SMAppService.mainApp.status == .enabled ? .on : .off
     }
 
-    func update(readings: [Metric: Reading], history: [Metric: [Double]], split: [Ember.Split], auto: Metric, images: [NSImage]) {
+    func update(readings: [Metric: Reading], history: [Metric: [Double]], split: [Ember.Split], auto: Metric, images: [NSImage], pictures: [Slot: NSImage]) {
+        for c in cells { if let s = c.slot { c.show(pictures[s], shown: config.bar.contains(s)) } }
         for r in rows where config.has(r.slot) {
             let m = r.slot.metric ?? auto
             r.live.history = history[m] ?? []
             r.live.inverted = m.lowIsHot
-            r.live.density = config.density
+            r.live.density = config.density(r.slot)
             r.live.split = m == .band ? split : nil
             r.live.needsDisplay = true
             let shown = r.slot == .auto ? m.title : readings[m]?.display(m) ?? "–"
             guard m == .band else { r.value.stringValue = shown; continue }
             let line = NSMutableAttributedString()
             for l in shown.components(separatedBy: "\n") {
-                if line.length > 0 { line.append(styled("  ", 11.5)) }
-                line.append(styled(l, 11.5, .medium, Ember.lineColor(l) ?? .secondaryLabelColor))
+                if line.length > 0 { line.append(styled("  ", 14)) }
+                line.append(styled(l, 14, .medium, Ember.lineColor(l) ?? .secondaryLabelColor))
             }
             line.addAttribute(.paragraphStyle, value: { let p = NSMutableParagraphStyle(); p.alignment = .right; return p }(),
                               range: NSRange(location: 0, length: line.length))
@@ -541,8 +668,8 @@ final class SettingsController: NSObject, NSWindowDelegate {
     @objc private func languageChanged() { config.language = Language.allCases[language.indexOfSelectedItem] }
     @objc private func bubbleChanged() { config.bubble = BubbleStyle.allCases[bubble.indexOfSelectedItem] }
     func chooseBubble(_ b: BubbleStyle) { bubble.selectItem(withTitle: b.title); bubble.sendAction(bubble.action, to: bubble.target) }
-    func toggleDividers() { dividers.performClick(nil) }
-    func toggleCompact() { compact.performClick(nil) }
+    func toggleDividers() { select(nil); dividers.performClick(nil) }
+    func toggleCompact() { select(nil); compact.performClick(nil) }
     func chooseLanguage(_ l: Language) { language.selectItem(withTitle: l.title); language.sendAction(language.action, to: language.target) }
     @objc private func linkChanged() { config.link = LinkMode.allCases[link.indexOfSelectedItem] }
     @objc private func paletteChanged() {
@@ -559,9 +686,16 @@ final class SettingsController: NSObject, NSWindowDelegate {
         busy.sendAction(busy.action, to: busy.target)
     }
     func chooseLink(_ m: LinkMode) { link.selectItem(withTitle: m.title); link.sendAction(link.action, to: link.target) }
-    @objc private func widthChanged() { config.columns = [4, 8, 12][graphWidth.indexOfSelectedItem] }
-    @objc private func densityChanged() { config.density = Density(rawValue: density.indexOfSelectedItem) ?? .normal }
-    func chooseDensity(_ d: Density) { density.selectItem(at: d.rawValue); density.sendAction(density.action, to: density.target) }
+    @objc private func widthChanged(_ p: NSPopUpButton) {
+        if let s = p.identifier.flatMap({ Slot(key: $0.rawValue) }) { config.setColumns([4, 8, 12][p.indexOfSelectedItem], s) }
+    }
+    @objc private func densityChanged(_ p: NSPopUpButton) {
+        if let s = p.identifier.flatMap({ Slot(key: $0.rawValue) }) { config.setDensity(Density(rawValue: p.indexOfSelectedItem) ?? .normal, s) }
+    }
+    func chooseDensity(_ s: Slot, _ d: Density) {
+        guard let p = open(s)?.density else { return }
+        p.selectItem(at: d.rawValue); p.sendAction(p.action, to: p.target)
+    }
     @objc private func backdropChanged() {
         let i = backdrop.indexOfSelectedItem - 1
         if i < 0 { config.background = nil }
@@ -574,7 +708,7 @@ final class SettingsController: NSObject, NSWindowDelegate {
     }
     /// Ligne d'où vient un contrôle d'alerte.
     private func alertRow(_ c: NSControl) -> (Metric, AlertRule)? {
-        rows.lazy.compactMap { r in r.rule.flatMap { a in r.slot.metric.map { ($0, a) } } }.first { $0.1.side === c || $0.1.level === c || $0.1.step === c }
+        rows.lazy.compactMap { r in r.rule.flatMap { a in r.slot.metric.map { ($0, a) } } }.first { $0.1.owns(c) }
     }
     @objc private func alertSideChanged(_ c: NSPopUpButton) {
         guard let (m, a) = alertRow(c) else { return }
@@ -583,28 +717,50 @@ final class SettingsController: NSObject, NSWindowDelegate {
     @objc private func alertStepped(_ c: NSStepper) {
         guard let (m, a) = alertRow(c) else { return }
         a.level.abortEditing()
-        config.setAlertLevel(c.integerValue, m)
+        config.setAlertLevel(c.doubleValue, m)
     }
     @objc private func alertTyped(_ c: NSTextField) {
         guard let (m, _) = alertRow(c) else { return }
-        // « 25 », « 25 % » ou « 25% » ; toute autre saisie est ignorée.
-        let typed = Int(c.stringValue.replacingOccurrences(of: "%", with: "").trimmingCharacters(in: .whitespaces))
-        let v = typed.map { min(Config.alertLevels.upperBound, max(Config.alertLevels.lowerBound, $0)) } ?? config.alertLevel(m)
-        c.stringValue = percent(Double(v) / 100)
+        let v = m.alert.parse(c.stringValue) ?? config.alertLevel(m)   // une saisie invalide est ignorée
+        c.stringValue = m.alert.text(v)
         if v != config.alertLevel(m) { config.setAlertLevel(v, m) }
     }
-    @objc private func paceChanged() { config.alertPace = Pace.allCases[pace.indexOfSelectedItem] }
+    @objc private func paceChanged(_ c: NSPopUpButton) {
+        if let (m, _) = alertRow(c) { config.setAlertPace(Pace.allCases[c.indexOfSelectedItem], m) }
+    }
+    @objc private func delayStepped(_ c: NSStepper) {
+        guard let (m, a) = alertRow(c) else { return }
+        a.delay.abortEditing()
+        config.setAlertDelay(c.integerValue, m)
+    }
+    @objc private func delayTyped(_ c: NSTextField) {
+        guard let (m, _) = alertRow(c) else { return }
+        // « 30 », « 30 s » ou « 2 min » ; une saisie invalide est ignorée.
+        let t = c.stringValue.trimmingCharacters(in: .whitespaces).lowercased(), digits = t.prefix { $0.isASCII && $0.isNumber }
+        let minutes = t.dropFirst(digits.count).trimmingCharacters(in: .whitespaces).hasPrefix("m")
+        let v = Int(digits).map { min(Config.alertDelays.upperBound, min($0, 100_000) * (minutes ? 60 : 1)) } ?? config.alertDelay(m)
+        c.stringValue = "\(v) s"
+        if v != config.alertDelay(m) { config.setAlertDelay(v, m) }
+    }
     /// Pour l'autotest : règle le sens et saisit le seuil dans les vrais contrôles.
     func setAlert(_ m: Metric, above: Bool, _ typed: String) {
-        guard let a = rows.first(where: { $0.slot == .metric(m) })?.rule else { return }
+        guard let a = open(.metric(m))?.rule else { return }
         a.side.selectItem(at: above ? 1 : 0); a.side.sendAction(a.side.action, to: a.side.target)
         a.level.stringValue = typed; a.level.sendAction(a.level.action, to: a.level.target)
     }
     func alertText(_ m: Metric) -> String? { rows.first { $0.slot == .metric(m) }?.rule?.level.stringValue }
-    func choosePace(_ p: Pace) { pace.selectItem(withTitle: p.title); pace.sendAction(pace.action, to: pace.target) }
+    func choosePace(_ m: Metric, _ p: Pace) {
+        guard let c = open(.metric(m))?.rule?.pace else { return }
+        c.selectItem(withTitle: p.title); c.sendAction(c.action, to: c.target)
+    }
+    func setDelay(_ m: Metric, _ typed: String) {
+        guard let c = open(.metric(m))?.rule?.delay else { return }
+        c.stringValue = typed; c.sendAction(c.action, to: c.target)
+    }
+    func toggleAlertInPanel(_ m: Metric) { open(.metric(m))?.rule?.inPanel.performClick(nil) }
     @discardableResult
     func toggleAlert(_ m: Metric) -> Bool {
-        guard let a = rows.first(where: { $0.slot == .metric(m) })?.alert else { return false }
+        guard let a = open(.metric(m))?.alert else { return false }
         a.performClick(nil)
         return true
     }
@@ -628,14 +784,20 @@ final class SettingsController: NSObject, NSWindowDelegate {
         }
         sync()
     }
-    /// Pour l'autotest : actionne la vraie case.
-    func toggle(_ s: Slot) { rows.first { $0.slot == s }?.bar.performClick(nil) }
-    func togglePart(_ s: Slot, _ p: Parts) { rows.first { $0.slot == s }?.parts.first { $0.0 == p }?.1.performClick(nil) }
+    /// Pour l'autotest : ouvre la fiche en cliquant dans la liste, puis actionne la vraie case.
+    private func open(_ s: Slot) -> Row? {
+        cells.first { $0.slot == s }?.performClick(nil)
+        return rows.first { $0.slot == s && !$0.sheet.isHidden }
+    }
+    func cell(_ s: Slot) -> ItemCell? { cells.first { $0.slot == s } }
+    var openSheets: Int { rows.filter { !$0.sheet.isHidden }.count + (general.isHidden ? 0 : 1) }
+    func toggle(_ s: Slot) { open(s)?.bar.performClick(nil) }
+    func togglePart(_ s: Slot, _ p: Parts) { open(s)?.parts.first { $0.0 == p }?.1.performClick(nil) }
     @discardableResult
     func toggleBubble(_ m: Metric) -> Bool {
-        guard let b = rows.first(where: { $0.slot == .metric(m) })?.inBubble else { return false }
+        guard let b = open(.metric(m))?.inBubble else { return false }
         b.performClick(nil)
         return true
     }
-    func togglePanel(_ m: Metric) { rows.first { $0.slot == .metric(m) }?.panel?.performClick(nil) }
+    func togglePanel(_ m: Metric) { open(.metric(m))?.panel?.performClick(nil) }
 }

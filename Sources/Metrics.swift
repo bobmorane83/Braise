@@ -7,8 +7,8 @@ enum Metric: String, CaseIterable {
 
     var title: String {
         switch self {
-        case .cpu: return tr("Processeur", "Processor")
-        case .gpu: return tr("Graphismes", "Graphics")
+        case .cpu: return "CPU"
+        case .gpu: return "GPU"
         case .ram: return tr("Mémoire", "Memory")
         case .net: return tr("Données", "Data")
         case .band: return tr("Bande passante", "Bandwidth")
@@ -75,12 +75,48 @@ enum Metric: String, CaseIterable {
     var hasApps: Bool { [.cpu, .gpu, .ram, .net, .band, .io].contains(self) }
     /// La bande passante occupe déjà deux lignes : pas de place pour un libellé au-dessus.
     var canStack: Bool { self != .band }
-    /// Une valeur basse est mauvaise signe : les couleurs s'inversent.
     /// Mesures que la bulle sait détailler : une appli, ou le point d'accès pour le Wi-Fi.
     var hasBubble: Bool { hasApps || self == .wifi }
-    /// Mesures en pourcentage, que l'option Attention peut comparer au seuil.
-    var hasPercent: Bool { [.cpu, .gpu, .ram, .wifi, .disk, .battery].contains(self) }
+    /// Unité du seuil de l'option Attention.
+    var alert: AlertScale {
+        switch self {
+        case .net, .band, .io: return AlertScale(factor: 1e-6, digits: nil, range: 0...10_000, step: 1, low: 1, high: self == .io ? 100 : 10, unit: tr("Mo/s", "MB/s"))
+        // Le reste en Go parle plus qu'un pourcentage, qui dépend de la taille du disque.
+        case .disk: return AlertScale(factor: 1e-9, digits: nil, range: 0...100_000, step: 10, low: 50, high: 500, unit: tr("Go", "GB"))
+        case .temp: return AlertScale(factor: 1, digits: 0, range: 0...150, step: 1, low: 20, high: 80, unit: "°C")
+        case .fan: return AlertScale(factor: 1, digits: 0, range: 0...10_000, step: 100, low: 1000, high: 4000, unit: tr("tr/min", "rpm"))
+        case .power: return AlertScale(factor: 1, digits: 1, range: 0...500, step: 1, low: 5, high: 20, unit: "W")
+        default: return AlertScale(factor: 100, digits: 0, range: 0...100, step: 1, low: 20, high: 80, unit: "%")
+        }
+    }
+    /// Une valeur basse est mauvais signe : les couleurs s'inversent.
     var lowIsHot: Bool { self == .battery || self == .wifi }
+}
+
+/// Seuil dans l'unité affichée. `factor` : de la mesure brute à cette unité ; `digits` : arrondi de l'affichage, pour comparer ce qu'on lit.
+struct AlertScale {
+    let factor: Double, digits: Int?, range: ClosedRange<Double>, step: Double, low: Double, high: Double, unit: String
+    func clamp(_ v: Double) -> Double { min(range.upperBound, max(range.lowerBound, v)) }
+    func value(_ raw: Double) -> Double {
+        guard let digits else { return raw * factor }
+        let k = pow(10, Double(digits))
+        return (raw * factor * k).rounded() / k
+    }
+    func text(_ v: Double) -> String {
+        var n = decimal(v, 3)
+        while n.hasSuffix("0") { n.removeLast() }
+        if n.hasSuffix(",") || n.hasSuffix(".") { n.removeLast() }
+        return n + (unit == "%" ? tr(" %", "%") : " " + unit)
+    }
+    /// « 25 », « 25 % », « 1,5 » ; avec une autre unité d'octets, convertit : « 500 Ko/s » vaut 0,5 Mo/s, « 1 To » vaut 1000 Go. nil si ce n'est pas un nombre.
+    func parse(_ s: String) -> Double? {
+        let t = s.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: ".")
+        let digits = t.prefix { $0.isASCII && $0.isNumber || $0 == "." }, rest = t.dropFirst(digits.count).trimmingCharacters(in: .whitespaces).uppercased()
+        guard let v = Double(digits) else { return nil }
+        let sizes = Array("KMGT")
+        guard self.digits == nil, let own = unit.first.flatMap(sizes.firstIndex), let typed = rest.first.flatMap(sizes.firstIndex) else { return clamp(v) }
+        return clamp(v * pow(1000, Double(typed - own)))
+    }
 }
 
 typealias Detail = (name: String, value: String)
@@ -94,6 +130,8 @@ struct Reading {
     var text: String?
     /// Bande passante : niveaux descendant et montant, dessinés séparément.
     var split: (down: Double, up: Double)?
+    /// Mesure que l'option Attention compare, si ce n'est pas `raw` : le plus rapide des deux sens (bande passante), l'espace libre (stockage).
+    var watched: Double?
     /// Batterie : en charge.
     var charging = false
     /// Bande passante : qualité de la liaison, si l'option est active.
@@ -200,6 +238,7 @@ final class SystemSampler {
                     + (network?.details.filter { $0.name.hasPrefix("IP") } ?? [])
                 out[m]?.text = nil
                 out[m]?.split = nil
+                out[m]?.watched = nil   // ici, le total des deux sens
             case .band:
                 out[m] = network
                 if let l = probe.sample(linkMode), let n = network {
@@ -342,7 +381,7 @@ final class SystemSampler {
             (tr("Réception", "Download"), formatBytes(d) + "/s"), (tr("Envoi", "Upload"), formatBytes(u) + "/s"),
             (tr("Reçu (total)", "Received (total)"), formatBytes(Double(usage.down))), (tr("Envoyé (total)", "Sent (total)"), formatBytes(Double(usage.up)))] + addresses(),
             text: "↓ \(formatBytes(d))/s\n↑ \(formatBytes(u))/s",
-            split: (logLevel(d, top: 1e8), logLevel(u, top: 1e8)))
+            split: (logLevel(d, top: 1e8), logLevel(u, top: 1e8)), watched: max(d, u))
     }
 
     private func addresses() -> [Detail] {
@@ -373,7 +412,7 @@ final class SystemSampler {
         }
         let s = space!, used = max(0, s.total - s.free)
         return Reading(level: used / s.total, raw: used / s.total, details: [
-            (tr("Utilisé", "Used"), formatBytes(used)), (tr("Libre", "Free"), formatBytes(s.free)), (tr("Capacité", "Capacity"), formatBytes(s.total))])   // lus par la barre du panneau
+            (tr("Utilisé", "Used"), formatBytes(used)), (tr("Libre", "Free"), formatBytes(s.free)), (tr("Capacité", "Capacity"), formatBytes(s.total))], watched: s.free)   // lus par la barre du panneau
     }
 
     private func io() -> Reading? {

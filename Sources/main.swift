@@ -27,7 +27,7 @@ struct AutoPicker {
     }
 }
 
-final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSMenuDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private let store: UserDefaults
     private var config: Config!
     private var items: [Slot: NSStatusItem] = [:]
@@ -54,7 +54,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
     private var split: [Ember.Split] = []
     private var readings: [Metric: Reading] = [:]
     private var appsBusy = false
-    private var blinkTimer: Timer?, dim = false   // Attention : temps faible du clignotement
+    private var openMenu: NSMenu?   // menu du clic droit, tant qu'il est ouvert
+    // Attention : depuis quand chaque seuil est passé, infos qui clignotent, et temps écoulé en quarts de seconde.
+    private var blinkTimer: Timer?, since: [Metric: TimeInterval] = [:], alerting: Set<Metric> = []
+    private var lit: [Metric: TimeInterval] = [:], dimmed: Set<Metric> = []   // début du clignotement, et infos éteintes en ce moment
+    private var clock = { ProcessInfo.processInfo.systemUptime }
     private var anchor: Slot = .auto
     private var closed: (slot: Slot, time: TimeInterval)?
     private var picked: Metric?   // mesure détaillée dans le panneau ; nil = suit le mode automatique
@@ -156,7 +160,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
 
     private func tick() {
         // Fenêtres fermées, on ne relève que le nécessaire (les capteurs coûtent plus cher).
-        var wanted = Set(AutoPicker.watched).union(config.bar.compactMap(\.metric))
+        var wanted = Set(AutoPicker.watched).union(config.bar.compactMap(\.metric)).union(config.alerts.filter(config.alertInPanel))
         if popover.isShown || settingsOpen { wanted = config.available }
         sysQueue.async {
             let r = self.system.sample(wanted)
@@ -327,8 +331,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
         if p == lastPoint, over == nil { return }   // immobile ailleurs : rien à faire
         lastPoint = p
         // Ni pendant un clic, ni avec le panneau ou le menu.
-        let menu = (Array(items.values) + [group].compactMap { $0 }).contains { $0.menu != nil }
-        guard NSEvent.pressedMouseButtons == 0, !popover.isShown, !menu, let hit = hovered() else {
+        guard NSEvent.pressedMouseButtons == 0, !popover.isShown, openMenu == nil, let hit = hovered() else {
             over = nil
             return bubble.hide()
         }
@@ -340,47 +343,57 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
         bubble.show(bubbleRows(), config.bubble, x: pointer().x, bottom: hit.window.frame.minY, on: hit.screen)
     }
 
-    /// Le minuteur ne tourne que si une info de la barre passe son seuil.
+    /// Le minuteur ne tourne que si une info visible a passé son seuil depuis assez longtemps.
     private func blink() {
-        let alert = config.bar.contains { let m = $0.metric ?? auto.current; return config.isAlert(m, readings[m]) }
-        let half = config.alertPace.rawValue / 2
-        guard alert else {
-            blinkTimer?.invalidate()
-            (blinkTimer, dim) = (nil, false)
-            return
+        let now = clock(), bar = Set(config.bar.map { $0.metric ?? auto.current }), alerts = config.alerts
+        // Une info qu'on ne relève pas en continu ne compte pas : sa dernière valeur peut être ancienne.
+        let followed = bar.union(AutoPicker.watched).union(alerts.filter(config.alertInPanel))
+        since = Dictionary(uniqueKeysWithValues: alerts.filter { followed.contains($0) && config.isAlert($0, readings[$0]) }.map { ($0, since[$0] ?? now) })
+        let ripe = Set(since.filter { now - $0.value >= Double(config.alertDelay($0.key)) }.keys)
+        alerting = ripe.intersection(bar).union(popover.isShown ? ripe.intersection(config.panel).filter(config.alertInPanel) : [])
+        // Chaque info commence allumée, reste ainsi le temps choisi, puis s'éteint 300 ms, et recommence.
+        lit = Dictionary(uniqueKeysWithValues: alerting.map { ($0, lit[$0] ?? now) })
+        dimmed = []
+        var next = Double.infinity
+        for (m, start) in lit {
+            let on = config.alertPace(m).rawValue, phase = max(0, now - start).truncatingRemainder(dividingBy: on + Pace.off)
+            if phase >= on { dimmed.insert(m) }
+            next = min(next, (phase >= on ? on + Pace.off : on) - phase)
         }
-        if let t = blinkTimer, t.timeInterval == half { return }
         blinkTimer?.invalidate()
-        let t = Timer(timeInterval: half, repeats: true) { [weak self] _ in
-            guard let self else { return }
-            self.dim.toggle()
-            self.render(barOnly: true)
-        }
-        t.tolerance = half * 0.1
+        blinkTimer = nil
+        guard next.isFinite else { return }
+        let t = Timer(timeInterval: next + 0.002, repeats: false) { [weak self] _ in self?.render(barOnly: true) }
         RunLoop.main.add(t, forMode: .common)
         blinkTimer = t
     }
+    /// Cette info est éteinte en ce moment.
+    private func isDim(_ m: Metric) -> Bool { dimmed.contains(m) }
 
     private func render(barOnly: Bool = false) {
         assign()
         blink()
         var images: [NSImage] = [], tips: [String] = []
         let shared = config.compact && config.grouped, backdrop = config.background.flatMap(Ember.color(hex:))   // un seul fond pour tous
-        for s in config.bar {
-            let m = s.metric ?? auto.current
-            let value = readings[m].map { $0.display(m) } ?? "–"
-            let parts = config.parts(s)
+        func picture(_ s: Slot) -> NSImage {
+            let m = s.metric ?? auto.current, parts = config.parts(s)
             // Automatique : la place de la plus large des mesures possibles, pour ne pas bouger en changeant de mesure.
             let room = s != .auto ? 0 : AutoPicker.watched.map {
-                Ember.statusImage($0, history: [], value: "", parts: parts, count: config.columns, density: config.density,
+                Ember.statusImage($0, history: [], value: "", parts: parts, count: config.columns(s), density: config.density(s),
                                   icon: config.icon(s, $0), compact: config.compact).size.width }.max() ?? 0
             // Le point de liaison garde sa place dès que l'option est active, même avant la première mesure.
             let link = config.link == .off ? nil : readings[m]?.link?.quality ?? .unknown
-            let img = Ember.pill(Ember.statusImage(m, history: history[m] ?? [], value: value, minWidth: room, split: split, parts: parts, count: config.columns, density: config.density, link: link, icon: config.icon(s, m), compact: config.compact,
-                                                   dim: dim && config.isAlert(m, readings[m])),
-                                 shared ? nil : backdrop)
+            return Ember.statusImage(m, history: history[m] ?? [], value: readings[m].map { $0.display(m) } ?? "–", minWidth: room, split: split, parts: parts, count: config.columns(s),
+                                     density: config.density(s), link: link, charging: readings[m]?.charging ?? false, icon: config.icon(s, m), compact: config.compact, dim: isDim(m))
+        }
+        var pictures: [Slot: NSImage] = [:]   // avec leur fond, pour la liste des réglages
+        if settingsOpen { for s in Slot.all where config.has(s) { pictures[s] = Ember.pill(picture(s), backdrop) } }
+        for s in config.bar {
+            let m = s.metric ?? auto.current
+            let value = readings[m].map { $0.display(m) } ?? "–"
+            let img = Ember.pill(picture(s), shared ? nil : backdrop)
             images.append(img)
-            tips.append(m.title + tr(" : ", ": ") + value.replacingOccurrences(of: "\n", with: "  ") + (readings[m]?.link.map { tr(" · liaison ", " · link ") + $0.quality.title.lowercased() } ?? ""))
+            tips.append(m.title + tr(" : ", ": ") + value.replacingOccurrences(of: "\n", with: "  ") + (readings[m]?.link.map { tr(" · liaison ", " · link ") + $0.quality.title.lowercased() } ?? "") + (readings[m]?.charging == true ? tr(" · en charge", " · charging") : ""))
             // macOS centre l'image : la place en plus se répartit de chaque côté.
             items[s]?.length = config.gap > Config.systemGap ? img.size.width + CGFloat(config.gap) : NSStatusItem.variableLength
             items[s]?.button?.image = img
@@ -393,9 +406,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
             b.image = whole
             b.setAccessibilityLabel("Braise, " + tips.joined(separator: ", "))
         }
-        if popover.isShown, !barOnly { panel.update(readings: readings, history: history, split: split, density: config.density,
+        if popover.isShown { panel.alert(Dictionary(uniqueKeysWithValues: alerting.filter(config.alertInPanel).map { ($0, !isDim($0)) })) }
+        if popover.isShown, !barOnly { panel.update(readings: readings, history: history, split: split, density: { self.config.density(.metric($0)) },
                                               tinted: Set(Metric.allCases.filter { config.parts(.metric($0)).contains(.tinted) }), shown: shown, auto: picked == nil) }
-        if settingsOpen { settings?.update(readings: readings, history: history, split: split, auto: auto.current, images: images) }
+        if settingsOpen { settings?.update(readings: readings, history: history, split: split, auto: auto.current, images: images, pictures: pictures) }
     }
 
     private func pick(_ m: Metric?) {
@@ -441,9 +455,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
         if e?.type == .rightMouseUp || e?.modifierFlags.contains(.control) == true {
             popover.close()
             let menu = buildMenu()
-            menu.delegate = self
-            item.menu = menu
-            sender.performClick(nil)
+            // Pas attaché à l'icône : macOS lui donnerait au moins la largeur de toute la barre groupée.
+            openMenu = menu
+            menu.popUp(positioning: nil, at: NSPoint(x: area.minX, y: sender.isFlipped ? sender.bounds.maxY + 6 : -6), in: sender)
+            openMenu = nil
             return
         }
         // Le panneau se ferme dès l'appui : ne pas le rouvrir au relâchement sur la même icône.
@@ -459,8 +474,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
         tick()
     }
 
-    // Détaché après fermeture, sinon le clic gauche ouvrirait aussi le menu.
-    func menuDidClose(_ menu: NSMenu) { DispatchQueue.main.async { (Array(self.items.values) + [self.group].compactMap { $0 }).forEach { $0.menu = nil } } }
     func popoverWillClose(_ n: Notification) { closed = (anchor, ProcessInfo.processInfo.systemUptime) }
     func popoverDidClose(_ n: Notification) {
         guard !popover.isShown else { return }
@@ -488,12 +501,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
     /// Reconstruit la fenêtre de réglages dans la nouvelle langue, au même endroit.
     private func translateSettings() {
         guard let old = settings else { return tick() }
-        let open = old.window.isVisible, place = old.window.frame.origin
+        let open = old.window.isVisible, place = old.window.frame.origin, page = old.selection
         old.onClose = nil
         settings = nil
         if open {
             openSettings()
             settings?.window.setFrameOrigin(place)
+            settings?.select(page)
         }
         old.window.close()
         if !open { tick() }
@@ -602,10 +616,10 @@ extension AppDelegate {
             self.settings!.chooseLink(.wifi)
             let base = self.items[.metric(.ram)]!.button!.image!.size.width
             for d in Density.allCases {
-                self.settings!.chooseDensity(d)
+                self.settings!.chooseDensity(.metric(.ram), d)
                 let now = self.items[.metric(.ram)]!.button!.image!.size.width
                 check("densité \(d.title.lowercased()) : \(d.count(in: 38)) colonnes en barre, \(d == .normal ? 20 : d.count(in: 117)) en tuile, \(Int(now)) points",
-                      self.config.density == d && abs(now - base) <= 1 && d.count(in: 117) <= Density.samples)
+                      self.config.density(.metric(.ram)) == d && self.config.density(.metric(.cpu)) == .normal && abs(now - base) <= 1 && d.count(in: 117) <= Density.samples)
             }
             check("ajout de la mémoire", Set(self.items.keys) == [.auto, .metric(.ram)])
             self.settings!.toggle(.auto)
@@ -644,6 +658,7 @@ extension AppDelegate {
             self.settings!.chooseLink(.internet)
         }
         then(8) {
+            self.readings[.battery]?.charging = false   // en charge, la pile verte remplace l'icône choisie
             let l = self.readings[.band]?.link
             check("liaison Internet : \(l?.quality.title ?? "–")", l != nil && l!.quality != .unknown)
             for d in l?.details ?? [] { print("         \(d.name) : \(d.value)") }
@@ -651,6 +666,17 @@ extension AppDelegate {
             for s in self.config.bar { print("         \(s.title) à x=\(Int(self.items[s]?.button?.window?.frame.minX ?? -1))") }
             check("menu réduit à l'essentiel", self.buildMenu().items.map(\.title) == ["Réglages…", "Quitter Braise"])
             shoot(self.settings!.window.contentView!, "reglages-tout")
+            let s = self.settings!
+            for i in self.config.bar {
+                let own = self.items[i]?.button?.image?.size ?? .zero, c = s.cell(i)!
+                if c.scale < 1 { print("         \(i.title) réduit à \(percent(Double(c.scale)))") }
+                c.performClick(nil)
+                check("fiche \(i.title) : seule ouverte, dessin de \(Int(own.width)) points à taille réelle", s.selection == i && s.openSheets == 1 && c.isOn && c.scale == 1)
+            }
+            for i in [Slot.auto, .metric(.cpu), .metric(.band), .metric(.fan)] { s.select(i); shoot(s.window.contentView!, "fiche-\(i.key)") }
+            s.select(nil)
+            check("fiche Général", s.selection == nil && s.openSheets == 1)
+            shoot(s.window.contentView!, "fiche-general")
             for m in [Metric.cpu, .temp, .fan] {
                 let v = NSImageView(frame: NSRect(x: 0, y: 0, width: 130, height: 26))
                 v.image = Ember.statusImage(m, history: [0.1, 0.2, 0.4, 0.7, 1, 0.8, 0.5, 0.3], value: m == .cpu ? "38 %" : m == .temp ? "47 °C" : "2350 tr/min",
@@ -909,6 +935,22 @@ extension AppDelegate {
                 check("clic sur \(want.title) : panneau sur \(self.shown.title) (clics reçus : \(self.clicks), ouvert : \(self.popover.isShown), bouton x=\(Int(self.group!.button!.window!.frame.minX)), visible : \(self.group!.button!.window!.occlusionState.contains(.visible)))", self.popover.isShown && self.shown == want)
             }
         }
+        // Vrai clic droit sur l'icône groupée : le menu ne doit pas prendre la largeur de la barre.
+        then(0.8) {
+            self.popover.close()
+            let b = self.group!.button!, center = b.convert(NSPoint(x: b.bounds.midX, y: b.bounds.midY), to: nil)
+            for t in [NSEvent.EventType.rightMouseDown, .rightMouseUp] {
+                NSApp.postEvent(NSEvent.mouseEvent(with: t, location: center, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                   windowNumber: b.window!.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!, atStart: false)
+            }
+        }
+        then(1) {
+            // La taille du menu lui-même : sa fenêtre compte aussi l'ombre.
+            let w = self.openMenu?.size.width ?? 0
+            check("menu du clic droit étroit : \(Int(w)) points, barre de \(Int(self.group!.button!.bounds.width))", w > 0 && w < 220)
+            self.openMenu?.cancelTracking()
+        }
+        then(0.5) { check("menu refermé", self.openMenu == nil) }
         then(0.5) {
             self.popover.close()
             self.settings!.slide(16)
@@ -928,7 +970,7 @@ extension AppDelegate {
         then(1.5) {
             check("ajout à droite : \(positions().map(\.title).joined(separator: ", "))", positions() == self.config.bar)
             for k in self.store.dictionaryRepresentation().keys where ["bar", "mode", "panel", "columns", "interval", "background", "gap", "density", "palette", "link", "compact", "dividers", "bubble", "bubble.metrics", "alerts"].contains(k)
-                || k.hasPrefix("alert.") || k.hasPrefix("parts.") || k.hasPrefix("icon.") { self.store.removeObject(forKey: k) }
+                || k.hasPrefix("alert.") || k.hasPrefix("columns.") || k.hasPrefix("density.") || k.hasPrefix("parts.") || k.hasPrefix("icon.") { self.store.removeObject(forKey: k) }
             self.apply()
             check("réglages d'une première installation", Set(self.items.keys) == [.auto] && self.config.background == nil)
             self.settings!.window.close()
@@ -1016,7 +1058,7 @@ extension AppDelegate {
             then(1) {
                 let f = self.bubble.frame, w = self.group!.button!.window!, rows = self.bubble.rows
                 check("bulle \(style.title), \(Int(f.width))×\(Int(f.height)) : \(rows.filter { $0.path != nil }.map { "\($0.title) → \($0.name) \($0.value)" })",
-                      rows.count == self.tops.values.filter { !$0.isEmpty }.count + (self.accessPoint == nil ? 0 : 1) && rows.prefix(2).map(\.title) == ["Processor", "Memory"]
+                      rows.count == self.tops.values.filter { !$0.isEmpty }.count + (self.accessPoint == nil ? 0 : 1) && rows.prefix(2).map(\.title) == ["CPU", "Memory"]
                       && self.config.bubble == style && f.maxY <= w.frame.minY && w.screen!.frame.contains(f))
                 let ap = rows.last
                 check("bulle : point d'accès courant (\(ap?.value ?? "–"))", !self.config.available.contains(.wifi) || ap?.title == "Wi-Fi" && ap?.path == nil && ap?.name.isEmpty == false)
@@ -1041,20 +1083,55 @@ extension AppDelegate {
             check("colonne Bulle", self.config.bubbleMetrics == [.ram, .gpu, .wifi].filter { self.config.available.contains($0) } && self.settings!.toggleBubble(.disk) == false)
         }
         then(0.5) {
-            check("bulle : catégories décochées retirées", self.bubble.rows.first?.title == "Memory" && !self.bubble.rows.contains { ["Processor", "Bandwidth"].contains($0.title) })
+            check("bulle : catégories décochées retirées", self.bubble.rows.first?.title == "Memory" && !self.bubble.rows.contains { ["CPU", "Bandwidth"].contains($0.title) })
             for m in self.config.bubbleMetrics { self.settings!.toggleBubble(m) }
         }
         then(0.5) { check("bulle : rien de coché, pas de bulle", self.bubble.rows.isEmpty && self.config.bubbleMetrics.isEmpty); self.settings!.chooseBubble(.off) }
         then(0.2) { check("bulle : arrêtée avec « Aucune »", self.hoverTimer == nil) }
         // Attention : la mémoire, jamais à 1 % ni à 100 %, passe d'un côté ou de l'autre du seuil.
-        var frames: [Data] = [], flips: [Bool] = [], width: CGFloat = 0
+        var flips: [(time: TimeInterval, on: Bool)] = [], width: CGFloat = 0
         func ram() -> NSImage { self.items[.metric(.ram)]!.button!.image! }
         then(0.2) {
-            check("attention : arrêtée par défaut", self.config.alerts.isEmpty && self.config.alertLevel(.battery) == 20 && !self.config.alertAbove(.battery) && self.config.alertLevel(.cpu) == 80 && self.config.alertAbove(.cpu) && self.config.alertPace == .normal && self.blinkTimer == nil)
+            check("attention : arrêtée par défaut", self.config.alerts.isEmpty && self.config.alertLevel(.battery) == 20 && !self.config.alertAbove(.battery) && self.config.alertLevel(.cpu) == 80 && self.config.alertAbove(.cpu) && self.config.alertPace(.ram) == .normal && self.config.alertDelay(.ram) == 0 && !self.config.alertInPanel(.ram) && self.blinkTimer == nil)
             width = ram().size.width
-            check("attention : cases des pourcentages seulement", self.settings!.toggleAlert(.ram) && !self.settings!.toggleAlert(.band) && self.config.alerts == [.ram])
-            self.settings!.choosePace(.fast); self.settings!.setAlert(.ram, above: false, "1")
-            check("attention : sous 1 %, rien ne clignote", self.blinkTimer == nil && !self.dim)
+            check("attention : réglable pour toutes les infos", Metric.allCases.allSatisfy { self.settings!.alertText($0) != nil })
+            for (m, typed, shown, under, over) in [(Metric.net, "500 KB/s", "0.5 MB/s", 0.4e6, 0.6e6), (.band, "2.5", "2.5 MB/s", 2.4e6, 2.6e6), (.io, "1 GB/s", "1000 MB/s", 900e6, 1100e6), (.temp, "70", "70 °C", 69, 71),
+                                                   (.fan, "3000 rpm", "3000 rpm", 2999, 3001), (.power, "7,5", "7.5 W", 7.4, 7.6), (.cpu, "50", "50%", 0.49, 0.51), (.gpu, "50", "50%", 0.49, 0.51), (.disk, "1 TB", "1000 GB", 990e9, 1010e9),
+                                                   (.wifi, "50", "50%", 0.49, 0.51), (.battery, "50", "50%", 0.49, 0.51)] {
+                self.config.alerts = [m]
+                self.settings!.setAlert(m, above: true, typed)
+                let a = Reading(level: 0, raw: under), b = Reading(level: 0, raw: over), text = self.settings!.alertText(m)
+                let up = !self.config.isAlert(m, a) && self.config.isAlert(m, b)
+                self.config.setAlertAbove(false, m)
+                check("attention \(m.title) : « \(typed) » → \(text ?? "–"), sous et sur", text == shown && up && self.config.isAlert(m, a) && !self.config.isAlert(m, b))
+            }
+            var two = Reading(level: 0, raw: 4e6); two.watched = 2e6
+            self.config.alerts = [.band]
+            check("attention bande passante : le plus rapide des deux sens", self.config.isAlert(.band, two))
+            self.config.alerts = [.battery]
+            self.config.setAlertAbove(false, .battery)
+            var cell = Reading(level: 0.1, raw: 0.1)
+            let empty = self.config.isAlert(.battery, cell)
+            cell.charging = true
+            check("attention batterie : s'arrête pendant la charge", empty && !self.config.isAlert(.battery, cell))
+            for (name, p) in [("libellé et valeur", Parts([.label, .value])), ("empilé", [.label, .value, .stacked]), ("valeur seule", [.value]), ("tout", .all)] {
+                for icon in [nil] + Metric.battery.icons.map({ Optional($0.symbol) }) {
+                    let i = [false, true].map { Ember.statusImage(.battery, history: [0.17], value: "17%", parts: p, charging: $0, icon: icon, compact: true) }
+                    check("charge visible, même largeur : \(name), \(icon ?? "texte")", i[0].size == i[1].size && pngData(i[0], scale: 2) != pngData(i[1], scale: 2))
+                }
+            }
+            self.config.alerts = [.disk]
+            let free = self.readings[.disk]?.watched
+            self.config.setAlertLevel(100_000, .disk)
+            let low = self.config.isAlert(.disk, self.readings[.disk])
+            self.config.setAlertLevel(0, .disk)
+            check("attention stockage : espace libre réel (\(free.map(formatBytes) ?? "–"))", free != nil && low && !self.config.isAlert(.disk, self.readings[.disk]))
+            func ink(_ m: Metric, _ dim: Bool) -> Data { pngData(Ember.statusImage(m, history: [], value: m == .band ? "↓ 5 MB/s\n↑ 1 MB/s" : "42", dim: dim), scale: 2) }
+            check("attention : chaque dessin change", Metric.allCases.allSatisfy { ink($0, false) != ink($0, true) })
+            self.config.alerts = []
+            check("attention : case cochée", self.settings!.toggleAlert(.ram) && self.config.alerts == [.ram])
+            self.settings!.choosePace(.ram, .fast); self.settings!.setAlert(.ram, above: false, "1")
+            check("attention : sous 1 %, rien ne clignote", self.blinkTimer == nil && !self.isDim(.ram) && self.config.alertPace(.cpu) == .normal)
             var r = Reading(level: 0.2, raw: 0.196)
             self.settings!.setAlert(.ram, above: false, "20")
             let edge = self.config.isAlert(.ram, r)
@@ -1070,25 +1147,76 @@ extension AppDelegate {
             self.settings!.setAlert(.ram, above: true, "abc")
             check("attention : saisie invalide ignorée", self.config.alertLevel(.ram) == 100 && self.settings!.alertText(.ram) == "100%")
             self.settings!.setAlert(.ram, above: false, "100")
-            check("attention : sous 100 %, clignote", self.blinkTimer?.timeInterval == 0.25)
+            check("attention : sous 100 %, clignote", self.blinkTimer != nil)
             self.settings!.setAlert(.ram, above: true, "1")
-            check("attention : sur 1 %, clignote, sans toucher aux autres", self.blinkTimer?.timeInterval == 0.25 && self.config.alertLevel(.cpu) == 80 && self.config.alertLevel(.battery) == 20)
+            check("attention : sur 1 %, clignote, sans toucher aux autres", self.blinkTimer != nil && self.config.alertLevel(.cpu) == 50 && self.config.alertLevel(.battery) == 50)
         }
-        for _ in 0..<12 { then(0.125) { flips.append(self.dim); frames.append(pngData(ram(), scale: 2)) } }
+        // Horloge figée à un instant du clignotement, compté depuis son début.
+        func freeze(_ t: Double, _ m: Metric = .ram) { let start = self.lit[m]!; self.clock = { start + t }; self.render() }
+        func thaw() { self.clock = { ProcessInfo.processInfo.systemUptime }; self.render() }
         then(0.05) {
-            let turns = zip(flips, flips.dropFirst()).filter { $0 != $1 }.count
-            check("attention : \(turns) bascules en 1,5 s, largeur constante", (4...8).contains(turns) && ram().size.width == width)
-            let lit = zip(flips, frames).filter { !$0.0 }.map(\.1), off = zip(flips, frames).filter(\.0).map(\.1)
-            check("attention : l'image change", !lit.isEmpty && !off.isEmpty && Set(lit).isDisjoint(with: off))
-            for d in [false, true] {
-                self.dim = d
-                self.render()
-                shoot(self.settings!.window.contentView!, d ? "attention-faible" : "attention-fort")
+            let t = Timer(timeInterval: 0.01, repeats: true) { t in
+                flips.append((ProcessInfo.processInfo.systemUptime, self.isDim(.ram)))
+                if flips.count >= 330 { t.invalidate() }
             }
-            self.settings!.choosePace(.slow)
-            check("attention : rythme changé", self.blinkTimer?.timeInterval == 1)
+            RunLoop.main.add(t, forMode: .common)
+        }
+        then(4) {
+            let turns = zip(flips, flips.dropFirst()).filter { $0.on != $1.on }.map(\.1), spans = zip(turns, turns.dropFirst()).map { (off: $0.on, time: $1.time - $0.time) }
+            let on = spans.filter { !$0.off }.map(\.time), off = spans.filter(\.off).map(\.time)
+            check("attention : allumé \(on.map { Int($0 * 1000) }) ms, éteint \(off.map { Int($0 * 1000) }) ms",
+                  on.count >= 2 && off.count >= 2 && on.allSatisfy { abs($0 - 0.5) < 0.08 } && off.allSatisfy { abs($0 - 0.3) < 0.08 })
+            freeze(0.1); let a = pngData(ram(), scale: 2)
+            shoot(self.settings!.window.contentView!, "attention-fort")
+            freeze(0.6); let b = pngData(ram(), scale: 2)
+            shoot(self.settings!.window.contentView!, "attention-faible")
+            check("attention : l'image change, largeur constante", a != b && ram().size.width == width)
+            thaw()
+            self.settings!.choosePace(.ram, .slow)
+            func dark(_ m: Metric, _ t: Double) -> Bool { freeze(t, m); defer { thaw() }; return self.isDim(m) }
+            check("attention : lent, 2 s puis 300 ms", !dark(.ram, 1.9) && dark(.ram, 2.1) && dark(.ram, 2.25) && !dark(.ram, 2.4) && !dark(.ram, 4.2) && dark(.ram, 4.4))
+            // Deux infos, deux rythmes : le minuteur suit le plus rapide, chacune garde le sien.
+            self.settings!.setAlert(.cpu, above: false, "100"); self.settings!.toggleAlert(.cpu); self.settings!.choosePace(.cpu, .fast)
+            check("attention : un rythme par info", dark(.cpu, 0.6) && !dark(.cpu, 0.9) && !dark(.ram, 0.6) && dark(.ram, 2.1))
+            self.settings!.toggleAlert(.cpu)
             self.settings!.toggleAlert(.ram)
-            check("attention : décochée, tout s'arrête", self.blinkTimer == nil && !self.dim)
+            check("attention : décochée, tout s'arrête", self.blinkTimer == nil && !self.isDim(.ram))
+            self.settings!.setDelay(.ram, "2 min")
+            let long = self.config.alertDelay(.ram)
+            self.settings!.setDelay(.ram, "3 s")
+            check("attention : délai saisi", long == 120 && self.config.alertDelay(.ram) == 3 && self.config.alertDelay(.cpu) == 0)
+            self.settings!.toggleAlert(.ram)
+            check("attention : rien avant le délai", self.since[.ram] != nil && self.blinkTimer == nil)
+        }
+        then(1.5) { self.render(); check("attention : toujours rien à mi-délai", self.blinkTimer == nil) }
+        then(4) {
+            check("attention : clignote après le délai", self.blinkTimer != nil && self.alerting == [.ram])
+            self.settings!.setAlert(.ram, above: false, "1"); self.settings!.setAlert(.ram, above: false, "100")
+            check("attention : le délai repart à zéro quand le seuil n'est plus passé", self.blinkTimer == nil && self.since[.ram] != nil)
+            self.settings!.setDelay(.ram, "0"); self.settings!.toggleAlertInPanel(.ram)
+            check("attention : aussi dans le panneau", self.config.alertInPanel(.ram) && !self.config.alertInPanel(.cpu))
+            self.items[.metric(.cpu)]!.button!.performClick(nil)
+        }
+        then(1) {
+            freeze(2.1)
+            check("attention : pastille éteinte au temps faible", self.popover.isShown && self.panel.alerts == [.ram: false])
+            freeze(1)
+            check("attention : pastille allumée au temps fort", self.panel.alerts == [.ram: true])
+            shoot(self.panel.view, "panneau-attention")
+            self.config.setAlertInPanel(false, .ram)
+            freeze(2.1)
+            check("attention : seulement dans la barre", self.panel.alerts.isEmpty && self.isDim(.ram))
+            self.config.setAlertInPanel(true, .ram)
+            self.config.bar = [.metric(.cpu)]
+            freeze(2.1)
+            check("attention : seulement dans le panneau", self.panel.alerts == [.ram: false])
+            thaw()
+            self.popover.close()
+        }
+        then(0.8) {
+            self.render()
+            check("attention : arrêtée quand le panneau se ferme", self.blinkTimer == nil)
+            self.config.alerts = []
         }
         then(0.5) {
             self.config.language = .fr

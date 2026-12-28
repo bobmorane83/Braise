@@ -36,8 +36,9 @@ enum Density: Int, CaseIterable {
     static let samples = 60
 }
 
-/// Rythme du clignotement : durée d'un cycle complet, en secondes.
+/// Rythme du clignotement : secondes allumées entre deux extinctions, toujours de 300 ms.
 enum Pace: Double, CaseIterable {
+    static let off = 0.3
     case slow = 2, normal = 1, fast = 0.5
     var title: String {
         switch self {
@@ -91,14 +92,16 @@ final class Config {
     }
     /// Vide = texte ; pour le mode Automatique, « auto » = l'icône de la mesure affichée.
     func setIcon(_ v: String, _ s: Slot) { set(v, "icon." + s.key) }
-    var columns: Int {
-        get { let c = store.integer(forKey: "columns"); return [4, 8, 12].contains(c) ? c : 8 }
-        set { set(newValue, "columns") }
+    /// Largeur et finesse du graphe, propres à chaque info ; à défaut, le réglage commun des versions précédentes.
+    func columns(_ s: Slot) -> Int {
+        let c = store.object(forKey: "columns." + s.key) as? Int ?? store.integer(forKey: "columns")
+        return [4, 8, 12].contains(c) ? c : 8
     }
-    var density: Density {
-        get { Density(rawValue: store.integer(forKey: "density")) ?? .normal }
-        set { set(newValue.rawValue, "density") }
+    func setColumns(_ v: Int, _ s: Slot) { set(v, "columns." + s.key) }
+    func density(_ s: Slot) -> Density {
+        Density(rawValue: store.object(forKey: "density." + s.key) as? Int ?? store.integer(forKey: "density")) ?? .normal
     }
+    func setDensity(_ v: Density, _ s: Slot) { set(v.rawValue, "density." + s.key) }
     /// Couleurs des graphes : nom d'un thème, ou « calme-chargé » en RRVVBBAA. nil = Braise.
     var palette: String? {
         get { store.string(forKey: "palette") }
@@ -149,30 +152,38 @@ final class Config {
         }
         set { set(newValue.map(\.rawValue), "bubble.metrics") }
     }
-    /// Attention : mesures dont le libellé et la valeur clignotent dans la barre, sous ou sur un seuil propre à chacune.
+    /// Attention : mesures dont le libellé et la valeur clignotent dans la barre, sous ou sur un seuil propre à chacune, dans son unité.
     var alerts: [Metric] {
         get {
             let keys = store.stringArray(forKey: "alerts") ?? []
-            return Metric.allCases.filter { $0.hasPercent && available.contains($0) && keys.contains($0.rawValue) }
+            return Metric.allCases.filter { available.contains($0) && keys.contains($0.rawValue) }
         }
         set { set(newValue.map(\.rawValue), "alerts") }
     }
-    static let alertLevels = 0...100
-    /// Au départ : sous 20 % quand c'est le manque qui inquiète (batterie, Wi-Fi), sur 80 % sinon.
-    func alertAbove(_ m: Metric) -> Bool { store.object(forKey: "alert.above." + m.rawValue) as? Bool ?? !m.lowIsHot }
-    func alertLevel(_ m: Metric) -> Int {
-        (store.object(forKey: "alert.level." + m.rawValue) as? Int).map { min(Self.alertLevels.upperBound, max(Self.alertLevels.lowerBound, $0)) } ?? (alertAbove(m) ? 80 : 20)
+    /// Stockage : clé à part, car la version 1.5 y gardait un pourcentage utilisé.
+    private func alertKey(_ what: String, _ m: Metric) -> String { "alert.\(what)." + (m == .disk ? "disk.free" : m.rawValue) }
+    /// Au départ : « sous » quand c'est le manque qui inquiète (batterie, Wi-Fi, espace libre), « sur » sinon.
+    func alertAbove(_ m: Metric) -> Bool { store.object(forKey: alertKey("above", m)) as? Bool ?? !(m.lowIsHot || m == .disk) }
+    func alertLevel(_ m: Metric) -> Double {
+        (store.object(forKey: alertKey("level", m)) as? Double).map(m.alert.clamp) ?? (alertAbove(m) ? m.alert.high : m.alert.low)
     }
-    func setAlertAbove(_ v: Bool, _ m: Metric) { set(v, "alert.above." + m.rawValue) }
-    func setAlertLevel(_ v: Int, _ m: Metric) { set(v, "alert.level." + m.rawValue) }
-    var alertPace: Pace {
-        get { Pace(rawValue: store.double(forKey: "alert.pace")) ?? .normal }
-        set { set(newValue.rawValue, "alert.pace") }
+    func setAlertAbove(_ v: Bool, _ m: Metric) { set(v, alertKey("above", m)) }
+    func setAlertLevel(_ v: Double, _ m: Metric) { set(v, alertKey("level", m)) }
+    func alertPace(_ m: Metric) -> Pace {
+        Pace(rawValue: store.object(forKey: alertKey("pace", m)) as? Double ?? store.double(forKey: "alert.pace")) ?? .normal
     }
-    /// Compare le pourcentage affiché : 20 % n'est ni sous 20 %, ni sur 20 %.
+    func setAlertPace(_ v: Pace, _ m: Metric) { set(v.rawValue, alertKey("pace", m)) }
+    /// Secondes à passer sous ou sur le seuil avant de clignoter.
+    static let alertDelays = 0...3600
+    func alertDelay(_ m: Metric) -> Int { min(Self.alertDelays.upperBound, max(0, store.integer(forKey: alertKey("delay", m)))) }
+    func setAlertDelay(_ v: Int, _ m: Metric) { set(v, alertKey("delay", m)) }
+    /// Pastille clignotante sur la tuile du panneau.
+    func alertInPanel(_ m: Metric) -> Bool { store.bool(forKey: alertKey("panel", m)) }
+    func setAlertInPanel(_ v: Bool, _ m: Metric) { set(v, alertKey("panel", m)) }
+    /// Compare la valeur affichée : 20 % n'est ni sous 20 %, ni sur 20 %. Jamais d'alerte pour une batterie en charge.
     func isAlert(_ m: Metric, _ r: Reading?) -> Bool {
-        guard let r, alerts.contains(m) else { return false }
-        let v = Int((r.raw * 100).rounded())
+        guard let r, !r.charging, alerts.contains(m) else { return false }
+        let v = m.alert.value(r.watched ?? r.raw)
         return alertAbove(m) ? v > alertLevel(m) : v < alertLevel(m)
     }
     static let compactGap = 9

@@ -13,6 +13,8 @@ final class TileView: NSView {
     var split: [Ember.Split] = []
     var density = Density.normal
     var tinted = false
+    /// Attention : pastille allumée ou au temps faible du clignotement ; nil = pas d'alerte.
+    var alert: Bool? { didSet { if alert != oldValue { needsDisplay = true } } }
     var caption = ""   // stockage : « occupé / capacité », écrit dans la barre
     var charging = false
     var link: Link? { didSet { needsDisplay = true } }
@@ -39,6 +41,7 @@ final class TileView: NSView {
             shape.stroke()
         }
         styled(metric.title, 11, .medium, .secondaryLabelColor).draw(at: NSPoint(x: 12, y: bounds.height - 24))
+        if let alert { Ember.faded(!alert) { Ember.dot(.poor, at: NSPoint(x: bounds.width - 16, y: bounds.height - 17), size: 9) } }
         if metric == .disk {   // il change trop lentement pour un historique : une barre de remplissage dit tout
             if let v = history.last { Ember.gauge(v, in: NSRect(x: 12, y: (bounds.height - 30) / 2 - 9, width: bounds.width - 24, height: 20), [(caption, .center)], size: 10.5) }
             return
@@ -200,10 +203,10 @@ final class PanelController: NSViewController {
         preferredContentSize = size
     }
 
-    func update(readings: [Metric: Reading], history: [Metric: [Double]], split: [Ember.Split], density: Density, tinted: Set<Metric>, shown: Metric, auto: Bool) {
+    func update(readings: [Metric: Reading], history: [Metric: [Double]], split: [Ember.Split], density: (Metric) -> Density, tinted: Set<Metric>, shown: Metric, auto: Bool) {
         for t in tiles {
             t.split = split
-            t.density = density
+            t.density = density(t.metric)
             t.link = readings[t.metric]?.link
             t.charging = readings[t.metric]?.charging ?? false
             t.tinted = tinted.contains(t.metric)
@@ -219,6 +222,9 @@ final class PanelController: NSViewController {
         detail.level = readings[shown]?.level ?? 0
         detail.details = readings[shown]?.details ?? []
     }
+    /// Pastille des infos en alerte : allumée ou non.
+    func alert(_ lit: [Metric: Bool]) { for t in tiles { t.alert = lit[t.metric] } }
+    var alerts: [Metric: Bool] { Dictionary(uniqueKeysWithValues: tiles.compactMap { t in t.alert.map { (t.metric, $0) } }) }
     /// « 611 / 995 Go » : l'unité n'est répétée que si elle diffère.
     static func ratio(_ used: String, _ total: String) -> String {
         let u = used.components(separatedBy: " "), t = total.components(separatedBy: " ")

@@ -2,7 +2,7 @@
 
 **English** | [Français](README.fr.md)
 
-Activity monitor for the Mac menu bar: processor, graphics, memory, data, bandwidth (download and upload),
+Activity monitor for the Mac menu bar: CPU, GPU, memory, data, bandwidth (download and upload),
 Wi-Fi reception, storage, disk reads and writes, battery, temperature, fans and power. In English and French.
 
 ![Braise's panel open under the menu bar](docs/panel-en.png)
@@ -31,13 +31,13 @@ Wi-Fi reception, storage, disk reads and writes, battery, temperature, fans and 
 - **Wi-Fi**: the Wi-Fi page lists the access points in range; click one to join it. macOS requires the Location Services
   permission for this (Braise does not read your location). Remembered passwords are stored in your keychain.
 - **Data**: its page shows the data received and sent since the last reset, in total and by app, even across restarts.
-- **Alert**: for percentage items, blinks the label and value in the bar when they go below or above a threshold; each item has its own direction and percentage, and the blinking speed is adjustable.
+- **Alert**: blinks an item's label and value in the bar when it goes below or above a threshold, right away or after a delay; every item has its own threshold in its own unit, its own delay and speed (on for the chosen time, then off for 300 ms), and can also show a blinking dot in the panel.
+- **Battery**: while charging, a green battery with a bolt replaces the label in the bar, and the alert stops.
 - **Order**: in Settings, drag the values in the purple preview.
-- **Settings** (right-click or gear button): for each item, show it in the bar and in the panel, with its label, graph and value.
-  “Icon” replaces the label text with an icon of your choice, “Stacked” puts the value below the label or icon,
-  and “Tinted” colors the numbers by level, using the graph theme.
-  For the whole app: refresh rate, graph width, density and colors,
-  link quality dot (Wi-Fi signal or Internet), icon background color,
+- **Settings** (right-click or gear button): the list shows each item exactly as it looks in the bar; click one to open its page.
+  Choose where it appears (bar, panel, hover bubble), its label as text or icon, its graph, its value next to or below the label,
+  numbers colored by level, and its alert.
+  The “General” page covers the whole app: refresh rate, graph colors, icon background color,
   spacing between items (below 16 points, they merge into a single icon), compact mode (one shared background
   and shorter texts, to save room in the menu bar), language
   (English, French or your Mac's language), hover bubble (top app in each chosen category, and current Wi-Fi access point), and open at login.
@@ -47,7 +47,7 @@ Wi-Fi reception, storage, disk reads and writes, battery, temperature, fans and 
 
 macOS 13 or later, on an Apple Silicon Mac (M1 or later).
 
-1. Download `Braise-1.5.dmg` from the [Releases](https://github.com/bobmorane83/Braise/releases) page, open it and drag Braise to Applications.
+1. Download `Braise-1.6.dmg` from the [Releases](https://github.com/bobmorane83/Braise/releases) page, open it and drag Braise to Applications.
 2. Open Braise. The app is not notarized by Apple, so macOS blocks it the first time.
    Go to System Settings → Privacy & Security and click “Open Anyway”.
 
@@ -57,7 +57,7 @@ Create the disk image: `./paquet.sh`. Build only: `./build.sh` (the Command Line
 Test (quit Braise first, or the menu bar runs out of room): `build/Braise.app/Contents/MacOS/Braise --selftest`
 
 No measurement ever leaves your Mac. Only the “Link quality: Internet” option, off by default, sends a ping
-to 1.1.1.1 (Cloudflare) every 5 seconds. Limitations: processor and memory details only cover the processes
+to 1.1.1.1 (Cloudflare) every 5 seconds. Limitations: CPU and memory details only cover the processes
 of your own session (macOS reserves the others for administrators); the app is signed locally, not notarized.
 Code comments and test output are in French.
 
