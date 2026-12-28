@@ -32,3 +32,7 @@ Tester (Braise fermée, sinon la place manque dans la barre) : `build/Braise.app
 Aucune mesure ne quitte le Mac. Seule l'option « Qualité de liaison : Internet », désactivée par défaut, envoie un ping
 à 1.1.1.1 (Cloudflare) toutes les 5 secondes. Limites : le détail processeur et mémoire ne couvre que les processus
 de votre session (macOS réserve les autres à l'administrateur) ; signature locale, non notarisée.
+
+## Licence
+
+[MIT](LICENSE)
