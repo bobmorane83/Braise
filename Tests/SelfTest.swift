@@ -445,8 +445,66 @@ extension AppDelegate {
         }
         then(1.5) {
             check("ajout à droite : \(positions().map(\.title).joined(separator: ", "))", positions() == self.config.bar)
-            for k in self.store.dictionaryRepresentation().keys where ["bar", "mode", "panel", "columns", "interval", "background", "gap", "gap.compact", "density", "palette", "link", "compact", "dividers", "bubble", "bubble.metrics", "alerts"].contains(k)
-                || k.hasPrefix("alert.") || k.hasPrefix("columns.") || k.hasPrefix("density.") || k.hasPrefix("parts.") || k.hasPrefix("icon.") { self.store.removeObject(forKey: k) }
+            // Infos séparées, sous un nom à part : les places choisies dans la vraie app ne bougent pas.
+            self.ownName = "Braise-test-"
+            self.config.gap = 2; self.config.compact = true
+            self.openSettings()
+            self.settings!.toggleSeparate()
+        }
+        let chosen: [Slot] = [.metric(.cpu), .metric(.ram), .metric(.band), .metric(.disk)]
+        then(1.5) {
+            check("infos séparées : une icône chacune, même ordre", self.config.separate && self.group == nil && self.pool.isEmpty && self.own.count == 4 && positions() == self.config.bar)
+            self.settings!.slide(2)
+            check("infos séparées : écart de 16 points au moins, à part", self.config.spacing == 16 && self.config.gap == 2)
+            self.settings!.slide(24)
+            check("infos séparées : écart agrandi", self.own.values.allSatisfy { $0.length == $0.button!.image!.size.width + 24 })
+            self.settings!.slide(16)
+            shoot(self.settings!.window.contentView!, "reglages-separees")
+            // macOS note ainsi la place d'une icône déplacée avec ⌘ + glisser : distance au bord droit.
+            self.settings!.toggleSeparate()
+            check("infos réunies de nouveau", self.group != nil && self.own.isEmpty && self.items.isEmpty)
+        }
+        then(1) {   // macOS efface les places un peu après le retrait
+            for (i, s) in chosen.enumerated() { UserDefaults.standard.set(780 - 30 * i, forKey: self.placeKey(s)) }
+            self.settings!.toggleSeparate()
+        }
+        then(1.5) {
+            check("infos séparées : places choisies respectées : \(positions().map(\.title).joined(separator: ", "))", positions() == chosen)
+            self.render()
+            check("infos séparées : l'aperçu suit la vraie barre", self.settings!.preview.frames().map(\.slot) == chosen && self.config.bar != chosen && !self.settings!.preview.movable)
+            self.config.bar.removeAll { $0 == .metric(.ram) }
+            self.config.bar += [.metric(.ram)]
+            self.settings!.toggleSeparate(); self.settings!.toggleSeparate()
+        }
+        then(1.5) {
+            check("infos séparées : places gardées après retrait et retour : \(positions().map(\.title).joined(separator: ", "))", positions() == chosen)
+            // Une seule info déplacée : les autres sont retenues par rapport à elle.
+            for s in chosen { UserDefaults.standard.removeObject(forKey: self.placeKey(s)) }
+            UserDefaults.standard.set(800, forKey: self.placeKey(.metric(.band)))
+            self.render()
+            let places = chosen.compactMap { self.store.object(forKey: "place." + $0.key) as? Double }
+            check("infos séparées : places retenues ensemble \(places.map { Int($0) })", places.count == 4 && places[2] == 800 && places == places.sorted(by: >) && Set(places).count == 4)
+            self.settings!.toggleSeparate()
+        }
+        then(1) {   // comme après un redémarrage où macOS a tout oublié
+            for s in chosen { UserDefaults.standard.removeObject(forKey: self.placeKey(s)) }
+            self.settings!.toggleSeparate()
+        }
+        then(1.5) {
+            check("infos séparées : places rendues à macOS : \(positions().map(\.title).joined(separator: ", "))", positions() == chosen)
+            self.settings!.window.close()
+            self.own[.metric(.band)]!.button!.performClick(nil)
+        }
+        then(0.8) {
+            check("infos séparées : clic sur Bande passante", self.popover.isShown && self.shown == .band)
+            self.popover.close()
+            self.openSettings()
+        }
+        then(1) {
+            self.settings!.toggleSeparate()
+            for s in chosen { UserDefaults.standard.removeObject(forKey: self.placeKey(s)) }
+            for k in self.store.dictionaryRepresentation().keys where ["bar", "mode", "panel", "columns", "interval", "background", "gap", "gap.compact", "gap.separate", "separate", "density", "palette", "link", "compact", "dividers", "bubble", "bubble.metrics", "alerts"].contains(k)
+                || k.hasPrefix("alert.") || k.hasPrefix("columns.") || k.hasPrefix("density.") || k.hasPrefix("parts.") || k.hasPrefix("icon.") || k.hasPrefix("place.") { self.store.removeObject(forKey: k) }
             self.apply()
             check("réglages d'une première installation", Set(self.items.keys) == [.auto] && self.config.background == nil)
             self.settings!.window.close()

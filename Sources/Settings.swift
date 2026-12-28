@@ -65,6 +65,7 @@ final class Preview: NSView {
     private(set) var gap: CGFloat = 16
     private var shared = false, dividers = true, backdrop: NSColor?   // mode compact : un seul fond
     var onReorder: (([Slot]) -> Void)?
+    var movable = true { didSet { if movable != oldValue { window?.invalidateCursorRects(for: self) } } }
 
     private var drawn: CGFloat { order.reduce(-gap) { $0 + (images[$1]?.size.width ?? 0) + gap } }
     private var edge: CGFloat { shared && backdrop != nil ? 8 : 0 }
@@ -120,12 +121,12 @@ final class Preview: NSView {
     override var mouseDownCanMoveWindow: Bool { false }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func resetCursorRects() {
-        guard order.count > 1 else { return }
+        guard movable, order.count > 1 else { return }
         for f in frames() { addCursorRect(f.frame.insetBy(dx: -gap * scale / 2, dy: -10), cursor: .openHand) }
     }
     override func mouseDown(with e: NSEvent) {
         let x = convert(e.locationInWindow, from: nil).x, reach = gap * scale / 2 + 1
-        guard order.count > 1, let hit = frames().first(where: { x >= $0.frame.minX - reach && x <= $0.frame.maxX + reach }) else { return }
+        guard movable, order.count > 1, let hit = frames().first(where: { x >= $0.frame.minX - reach && x <= $0.frame.maxX + reach }) else { return }
         held = (hit.slot, x - hit.frame.minX, x)
         NSCursor.closedHand.push()
         needsDisplay = true
@@ -228,6 +229,7 @@ final class SettingsController: NSObject, NSWindowDelegate {
     private let palette = NSPopUpButton(), calm = NSColorWell(), busy = NSColorWell(), link = NSPopUpButton(), language = NSPopUpButton(), bubble = NSPopUpButton()
     private let spacing = NSSlider(), spacingValue = NSTextField(labelWithString: "")
     private let login = EmberCheck(tr("Ouvrir au démarrage", "Open at login"), caption: tr("Ouvrir au démarrage du Mac", "Open at login")), compact = EmberCheck(tr("Mode compact", "Compact mode"), caption: tr("Mode compact", "Compact mode")), dividers = EmberCheck(tr("Séparateur", "Divider"), caption: tr("Séparateur", "Divider"))
+    private let separate = EmberCheck(tr("Infos séparées", "Separate items"), caption: tr("Infos séparées", "Separate items"))
     private static let width: CGFloat = 830
 
     init(_ c: Config) {
@@ -260,7 +262,6 @@ final class SettingsController: NSObject, NSWindowDelegate {
             p.addSubview(v)
         }
         var y: CGFloat = 16
-        preview.toolTip = tr("Glisse une valeur pour changer sa place dans la barre", "Drag a value to change its place in the bar")
         preview.onReorder = { [unowned self] o in if o != self.config.bar { self.config.bar = o } }
         put(preview, in: page, pad, y, inner, 44); y += 50
         hint.font = .systemFont(ofSize: 11)
@@ -486,6 +487,11 @@ final class SettingsController: NSObject, NSWindowDelegate {
         dividers.toolTip = tr("Trait fin entre les infos, en mode compact", "Thin line between items, in compact mode")
         put(dividers, in: general, controlX - 4, top, dividers.intrinsicContentSize.width, 26)
         top += 34
+        separate.onToggle = { [unowned self] on in self.config.separate = on }
+        separate.toolTip = tr("Une icône par info : ⌘ + glisser la déplace où tu veux dans la barre des menus, même entre les icônes d'autres apps. Prend plus de place : macOS impose au moins 16 points d'écart.",
+                              "One icon per item: ⌘-drag moves it anywhere in the menu bar, even between other apps' icons. Takes more room: macOS requires a gap of at least 16 points.")
+        put(separate, in: general, 14, top, separate.intrinsicContentSize.width, 26)
+        top += 34
 
         top += 10
         for t in Ember.themes {
@@ -619,12 +625,17 @@ final class SettingsController: NSObject, NSWindowDelegate {
         let key = config.palette ?? Ember.themes[0].name, p = Ember.palette(key)
         palette.selectItem(at: Ember.themes.firstIndex { $0.name == key } ?? Ember.themes.count)
         for (w, c) in [(calm, p[0]), (busy, p[2])] where Ember.hex(w.color) != Ember.hex(c) { w.color = c }
+        spacing.minValue = Double(config.spacings.lowerBound)
         if Int(spacing.doubleValue.rounded()) != config.spacing { spacing.doubleValue = Double(config.spacing) }
         spacingValue.stringValue = "\(config.spacing) pt"
         compact.state = config.compact ? .on : .off
         bubble.selectItem(at: BubbleStyle.allCases.firstIndex(of: config.bubble) ?? 0)
         dividers.state = config.dividers ? .on : .off
         dividers.isEnabled = config.compact && config.grouped
+        separate.state = config.separate ? .on : .off
+        preview.movable = !config.separate
+        preview.toolTip = config.separate ? tr("⌘ + glisser une info dans la barre des menus pour la déplacer", "⌘-drag an item in the menu bar to move it")
+            : tr("Glisse une valeur pour changer sa place dans la barre", "Drag a value to change its place in the bar")
         if let h = config.background {
             backdrop.selectItem(at: (Ember.backgrounds.firstIndex { $0.hex == h } ?? Ember.backgrounds.count) + 1)
             if Ember.hex(well.color) != h, let c = Ember.color(hex: h) { well.color = c }
@@ -634,7 +645,7 @@ final class SettingsController: NSObject, NSWindowDelegate {
         login.state = SMAppService.mainApp.status == .enabled ? .on : .off
     }
 
-    func update(readings: [Metric: Reading], history: [Metric: [Double]], split: [Ember.Split], auto: Metric, images: [NSImage], pictures: [Slot: NSImage]) {
+    func update(readings: [Metric: Reading], history: [Metric: [Double]], split: [Ember.Split], auto: Metric, bar: [Slot], images: [NSImage], pictures: [Slot: NSImage]) {
         for c in cells { if let s = c.slot { c.show(pictures[s], shown: config.bar.contains(s)) } }
         for r in rows where config.has(r.slot) {
             let m = r.slot.metric ?? auto
@@ -654,11 +665,13 @@ final class SettingsController: NSObject, NSWindowDelegate {
                               range: NSRange(location: 0, length: line.length))
             r.value.attributedStringValue = line
         }
-        preview.show(config.bar, images, gap: CGFloat(config.spacing), shared: config.compact && config.grouped, dividers: config.dividers, backdrop: config.background.flatMap(Ember.color(hex:)))
+        preview.show(bar, images, gap: CGFloat(config.spacing), shared: config.compact && config.grouped, dividers: config.dividers, backdrop: config.background.flatMap(Ember.color(hex:)))
         let room = NSScreen.main.map { $0.auxiliaryTopRightArea?.width ?? $0.frame.width / 2 } ?? 700
         let wide = preview.total > room * 0.6
         hint.stringValue = tr("Place occupée dans la barre : \(Int(preview.total)) points.", "Space used in the menu bar: \(Int(preview.total)) points.")
-            + (!wide ? (config.bar.count > 1 ? tr(" Glisse les valeurs ci-dessus pour changer leur ordre.", " Drag the values above to reorder them.") : "") : config.grouped ? tr(" macOS risque de masquer toute l'icône groupée, faute de place.", " macOS may hide the whole grouped icon for lack of room.")
+            + (config.separate ? (wide ? tr(" macOS risque de masquer des icônes.", " macOS may hide some icons.") : "")
+                + tr(" Pour déplacer une info : ⌘ + glisser dans la barre des menus.", " To move an item, ⌘-drag it in the menu bar.")
+                : !wide ? (config.bar.count > 1 ? tr(" Glisse les valeurs ci-dessus pour changer leur ordre.", " Drag the values above to reorder them.") : "") : config.grouped ? tr(" macOS risque de masquer toute l'icône groupée, faute de place.", " macOS may hide the whole grouped icon for lack of room.")
                 : tr(" macOS risque de masquer des icônes, faute de place.", " macOS may hide some icons for lack of room."))
         hint.textColor = wide ? Ember.accent(0.6) : .secondaryLabelColor
     }
@@ -668,6 +681,7 @@ final class SettingsController: NSObject, NSWindowDelegate {
     @objc private func bubbleChanged() { config.bubble = BubbleStyle.allCases[bubble.indexOfSelectedItem] }
     func chooseBubble(_ b: BubbleStyle) { bubble.selectItem(withTitle: b.title); bubble.sendAction(bubble.action, to: bubble.target) }
     func toggleDividers() { select(nil); dividers.performClick(nil) }
+    func toggleSeparate() { select(nil); separate.performClick(nil) }
     func toggleCompact() { select(nil); compact.performClick(nil) }
     func chooseLanguage(_ l: Language) { language.selectItem(withTitle: l.title); language.sendAction(language.action, to: language.target) }
     @objc private func linkChanged() { config.link = LinkMode.allCases[link.indexOfSelectedItem] }

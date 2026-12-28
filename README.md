@@ -33,13 +33,13 @@ Wi-Fi reception, storage, disk reads and writes, battery, temperature, fans and 
 - **Data**: its page shows the data received and sent since the last reset, in total and by app, even across restarts.
 - **Alert**: blinks an item's label and value in the bar when it goes below or above a threshold, right away or after a delay; every item has its own threshold in its own unit, its own delay and speed (on for the chosen time, then off for 300 ms), and can also show a blinking dot in the panel.
 - **Battery**: while charging, a green battery with a bolt replaces the label in the bar, and the alert stops.
-- **Order**: in Settings, drag the values in the purple preview.
+- **Order**: in Settings, drag the values in the purple preview. With “Separate items”, ⌘-drag each item in the menu bar itself.
 - **Settings** (right-click or gear button): the list shows each item exactly as it looks in the bar; click one to open its page.
   Choose where it appears (bar, panel, hover bubble), its label as text or icon, its graph, its value next to or below the label,
   numbers colored by level, and its alert.
   The “General” page covers the whole app: refresh rate, graph colors, icon background color,
   spacing between items (below 16 points, they merge into a single icon), compact mode (one shared background
-  and shorter texts, to save room in the menu bar), language
+  and shorter texts, to save room in the menu bar), separate items (one icon per item, placed anywhere in the menu bar), language
   (English, French or your Mac's language), hover bubble (top app in each chosen category, and current Wi-Fi access point), and open at login.
   If macOS hides the icons for lack of room, opening the app again goes straight to Settings.
 
@@ -47,7 +47,7 @@ Wi-Fi reception, storage, disk reads and writes, battery, temperature, fans and 
 
 macOS 13 or later, on an Apple Silicon Mac (M1 or later).
 
-1. Download `Braise-1.6.1.dmg` from the [Releases](https://github.com/bobmorane83/Braise/releases) page, open it and drag Braise to Applications.
+1. Download `Braise-1.7.dmg` from the [Releases](https://github.com/bobmorane83/Braise/releases) page, open it and drag Braise to Applications.
 2. Open Braise. The app is not notarized by Apple, so macOS blocks it the first time.
    Go to System Settings → Privacy & Security and click “Open Anyway”.
 

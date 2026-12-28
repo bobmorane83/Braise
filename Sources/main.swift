@@ -33,6 +33,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     var config: Config!
     var items: [Slot: NSStatusItem] = [:]
     var pool: [NSStatusItem] = []   // icônes séparées ; `items` dit quelle valeur chacune montre
+    var own: [Slot: NSStatusItem] = [:], ownName = "Braise-info-"   // infos séparées : chacune garde son icône, donc sa place
     var group: NSStatusItem?   // remplace `items` quand la séparation est serrée
     var pointer: () -> NSPoint = { NSEvent.mouseLocation }   // remplacé dans l'autotest
     var clicks = 0   // lu par l'autotest
@@ -116,7 +117,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
         let mode = config.link
         sysQueue.async { self.system.linkMode = mode }
-        let wanted = config.grouped ? [] : config.bar
+        let wanted = config.grouped || config.separate ? [] : config.bar, alone = config.separate ? config.bar : []
         if !config.grouped, let g = group {
             NSStatusBar.system.removeStatusItem(g)
             group = nil
@@ -125,6 +126,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
         while pool.count > wanted.count { NSStatusBar.system.removeStatusItem(pool.removeLast()) }
         while pool.count < wanted.count { pool.append(makeItem("Braise-\(pool.count + 1)")) }
+        for s in own.keys where !alone.contains(s) { NSStatusBar.system.removeStatusItem(own.removeValue(forKey: s)!) }
+        // macOS pose chaque nouvelle icône à gauche des autres, sauf si l'utilisateur lui a déjà choisi une place.
+        for s in alone.reversed() where own[s] == nil { own[s] = makeOwn(s) }
         // Les icônes neuves n'ont leur place définitive qu'un instant plus tard.
         for t in [0.2, 0.8] { DispatchQueue.main.asyncAfter(deadline: .now() + t) { [weak self] in self?.render() } }
         watchPointer()
@@ -135,8 +139,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         render()
     }
 
+    /// Où macOS note la place d'une icône déplacée avec ⌘ + glisser : sa distance au bord droit.
+    func placeKey(_ s: Slot) -> String { "NSStatusItem Preferred Position " + ownName + s.key }
+    /// macOS efface cette note quand l'icône est retirée, parfois un peu après : Braise en garde une copie et la lui rend.
+    func makeOwn(_ s: Slot) -> NSStatusItem {
+        let d = UserDefaults.standard
+        if d.object(forKey: placeKey(s)) == nil, let p = store.object(forKey: "place." + s.key) { d.set(p, forKey: placeKey(s)) }
+        return makeItem(ownName + s.key)
+    }
+    /// Après un déplacement, retient aussi la place des autres infos : sans note, macOS les remettrait toutes à gauche.
+    func rememberPlaces() {
+        let d = UserDefaults.standard
+        let now = own.compactMap { s, i in i.button?.window.map { (slot: s, x: Double($0.frame.minX)) } }
+        let moved = now.compactMap { n in (d.object(forKey: placeKey(n.slot)) as? Double).map { (n.slot, n.x, $0) } }
+            .filter { store.object(forKey: "place." + $0.0.key) as? Double != $0.2 }
+        guard let (_, x, place) = moved.first, now.count == own.count, now.allSatisfy({ $0.x > 0 }) else { return }
+        for n in now {
+            let p = moved.first { $0.0 == n.slot }?.2 ?? place + x - n.x
+            store.set(p, forKey: "place." + n.slot.key)
+            d.set(p, forKey: placeKey(n.slot))
+        }
+    }
+    /// Infos de gauche à droite, telles qu'on les voit : séparées, c'est l'utilisateur qui les range dans la vraie barre.
+    var onScreen: [Slot] {
+        guard config.separate else { return config.bar }
+        let x = config.bar.map { own[$0]?.button?.window?.frame.minX ?? 0 }
+        return config.bar.indices.sorted { (x[$0], $0) < (x[$1], $1) }.map { config.bar[$0] }
+    }
+
     /// macOS décide où vont les icônes et s'en souvient ; on répartit donc les valeurs dedans, de gauche à droite.
     func assign() {
+        if config.separate {
+            items = own
+            return rememberPlaces()
+        }
         let x = pool.map { $0.button?.window?.frame.minX ?? 0 }
         let sorted = pool.indices.sorted { (x[$0], $0) < (x[$1], $1) }.map { pool[$0] }
         items = config.grouped ? [:] : Dictionary(uniqueKeysWithValues: zip(config.bar, sorted))
@@ -395,14 +431,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
         var pictures: [Slot: NSImage] = [:]   // avec leur fond, pour la liste des réglages
         if settingsOpen { for s in Slot.all where config.has(s) { pictures[s] = Ember.pill(picture(s), backdrop) } }
-        for s in config.bar {
+        let shownBar = onScreen
+        for s in shownBar {
             let m = s.metric ?? auto.current
             let value = readings[m].map { $0.display(m) } ?? "–"
             let img = Ember.pill(picture(s), shared ? nil : backdrop)
             images.append(img)
             tips.append(m.title + tr(" : ", ": ") + value.replacingOccurrences(of: "\n", with: "  ") + (readings[m]?.link.map { tr(" · liaison ", " · link ") + $0.quality.title.lowercased() } ?? "") + (readings[m]?.charging == true ? tr(" · en charge", " · charging") : ""))
             // macOS centre l'image : la place en plus se répartit de chaque côté.
-            items[s]?.length = config.gap > Config.systemGap ? img.size.width + CGFloat(config.gap) : NSStatusItem.variableLength
+            items[s]?.length = config.spacing > Config.systemGap ? img.size.width + CGFloat(config.spacing) : NSStatusItem.variableLength
             items[s]?.button?.image = img
             items[s]?.button?.setAccessibilityLabel("Braise, \(m.title) \(value)")
         }
@@ -416,7 +453,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         if popover.isShown { panel.alert(Dictionary(uniqueKeysWithValues: alerting.filter(config.alertInPanel).map { ($0, !isDim($0)) })) }
         if popover.isShown, !barOnly { panel.update(readings: readings, history: history, split: split, density: { self.config.density(.metric($0)) },
                                               tinted: Set(Metric.allCases.filter { config.parts(.metric($0)).contains(.tinted) }), shown: shown, auto: picked == nil) }
-        if settingsOpen { settings?.update(readings: readings, history: history, split: split, auto: auto.current, images: images, pictures: pictures) }
+        if settingsOpen { settings?.update(readings: readings, history: history, split: split, auto: auto.current, bar: shownBar, images: images, pictures: pictures) }
     }
 
     func pick(_ m: Metric?) {

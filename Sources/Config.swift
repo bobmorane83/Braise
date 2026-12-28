@@ -142,7 +142,12 @@ final class Config {
         set { set(newValue, "gap") }
     }
     /// Plus serré que macOS ne le permet : toutes les infos partagent une seule icône.
-    var grouped: Bool { (compact || gap < Self.systemGap) && bar.count > 1 }
+    var grouped: Bool { !separate && (compact || gap < Self.systemGap) && bar.count > 1 }
+    /// Une icône macOS par info, que l'on place une à une dans la barre avec ⌘ + glisser. `bar` garde l'ordre des autres modes.
+    var separate: Bool {
+        get { store.bool(forKey: "separate") }
+        set { set(newValue, "separate") }
+    }
     /// Un seul fond pour toutes les infos, séparées par un trait, et des textes plus courts.
     var compact: Bool {
         get { store.bool(forKey: "compact") }
@@ -206,13 +211,16 @@ final class Config {
         return alertAbove(m) ? v > alertLevel(m) : v < alertLevel(m)
     }
     static let compactGap = 9
-    /// Écart réellement appliqué entre les infos. Le mode compact a le sien, plus serré au départ.
+    /// Écarts possibles dans le mode en cours : macOS ne resserre pas des icônes séparées.
+    var spacings: ClosedRange<Int> { separate ? Self.systemGap...Self.gaps.upperBound : Self.gaps }
+    /// Écart réellement appliqué entre les infos. Le mode compact et les infos séparées ont chacun le leur.
     var spacing: Int {
         get {
-            guard compact, grouped else { return gap }
-            return (store.object(forKey: "gap.compact") as? Int).map { min(Self.gaps.upperBound, max(Self.gaps.lowerBound, $0)) } ?? Self.compactGap
+            guard separate || compact && grouped else { return gap }
+            let v = store.object(forKey: separate ? "gap.separate" : "gap.compact") as? Int ?? (separate ? Self.systemGap : Self.compactGap)
+            return min(spacings.upperBound, max(spacings.lowerBound, v))
         }
-        set { if compact, grouped { set(newValue, "gap.compact") } else { gap = newValue } }
+        set { if separate { set(newValue, "gap.separate") } else if compact, grouped { set(newValue, "gap.compact") } else { gap = newValue } }
     }
     /// Fond des icônes, en RRVVBBAA ; nil = aucun.
     var background: String? {
