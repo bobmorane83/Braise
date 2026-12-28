@@ -77,12 +77,13 @@ enum Metric: String, CaseIterable {
     var canStack: Bool { self != .band }
     /// Mesures que la bulle sait détailler : une appli, ou le point d'accès pour le Wi-Fi.
     var hasBubble: Bool { hasApps || self == .wifi }
-    /// Unité du seuil de l'option Attention.
+    /// Unité du seuil de l'option Alerte.
     var alert: AlertScale {
         switch self {
         case .net, .band, .io: return AlertScale(factor: 1e-6, digits: nil, range: 0...10_000, step: 1, low: 1, high: self == .io ? 100 : 10, unit: tr("Mo/s", "MB/s"))
         // Le reste en Go parle plus qu'un pourcentage, qui dépend de la taille du disque.
         case .disk: return AlertScale(factor: 1e-9, digits: nil, range: 0...100_000, step: 10, low: 50, high: 500, unit: tr("Go", "GB"))
+        case .wifi: return AlertScale(factor: 1, digits: 0, range: -100...0, step: 1, low: -75, high: -50, unit: "dBm")
         case .temp: return AlertScale(factor: 1, digits: 0, range: 0...150, step: 1, low: 20, high: 80, unit: "°C")
         case .fan: return AlertScale(factor: 1, digits: 0, range: 0...10_000, step: 100, low: 1000, high: 4000, unit: tr("tr/min", "rpm"))
         case .power: return AlertScale(factor: 1, digits: 1, range: 0...500, step: 1, low: 5, high: 20, unit: "W")
@@ -110,7 +111,12 @@ struct AlertScale {
     }
     /// « 25 », « 25 % », « 1,5 » ; avec une autre unité d'octets, convertit : « 500 Ko/s » vaut 0,5 Mo/s, « 1 To » vaut 1000 Go. nil si ce n'est pas un nombre.
     func parse(_ s: String) -> Double? {
-        let t = s.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: ".")
+        var t = s.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: ".")
+        if let c = t.first, "-−".contains(c) { t = t.dropFirst().trimmingCharacters(in: .whitespaces) } else if range.upperBound > 0 { return positive(t) }
+        // Échelle négative (dBm) : « 70 » veut dire -70.
+        return range.upperBound > 0 ? nil : Double(t.prefix { $0.isASCII && $0.isNumber || $0 == "." }).map { clamp(-$0) }
+    }
+    private func positive(_ t: String) -> Double? {
         let digits = t.prefix { $0.isASCII && $0.isNumber || $0 == "." }, rest = t.dropFirst(digits.count).trimmingCharacters(in: .whitespaces).uppercased()
         guard let v = Double(digits) else { return nil }
         let sizes = Array("KMGT")
@@ -130,7 +136,7 @@ struct Reading {
     var text: String?
     /// Bande passante : niveaux descendant et montant, dessinés séparément.
     var split: (down: Double, up: Double)?
-    /// Mesure que l'option Attention compare, si ce n'est pas `raw` : le plus rapide des deux sens (bande passante), l'espace libre (stockage).
+    /// Mesure que l'option Alerte compare, si ce n'est pas `raw` : le plus rapide des deux sens (bande passante), l'espace libre (stockage), le signal en dBm (Wi-Fi).
     var watched: Double?
     /// Batterie : en charge.
     var charging = false
@@ -298,7 +304,7 @@ final class SystemSampler {
         guard let w = CWWiFiClient.shared().interface() else { return nil }
         guard w.powerOn(), w.rssiValue() < 0 else {
             signals = []
-            return Reading(level: 0, raw: 0, details: [(tr("État", "Status"), w.powerOn() ? tr("Non connecté", "Not connected") : tr("Désactivé", "Off"))], text: "–")
+            return Reading(level: 0, raw: 0, details: [(tr("État", "Status"), w.powerOn() ? tr("Non connecté", "Not connected") : tr("Désactivé", "Off"))], text: "–", watched: -100)   // sans signal : sous tout seuil
         }
         signals = (signals + [Double(w.rssiValue())]).suffix(3)   // lissé : les arcs ne clignotent pas
         let mean = signals.reduce(0, +) / Double(signals.count), v = Self.reception(mean)
@@ -309,7 +315,7 @@ final class SystemSampler {
             let band = [CWChannelBand.band2GHz: tr(" (2,4 GHz)", " (2.4 GHz)"), .band5GHz: " (5 GHz)", .band6GHz: " (6 GHz)"][c.channelBand] ?? ""
             d.append((tr("Canal", "Channel"), "\(c.channelNumber)\(band)"))
         }
-        return Reading(level: v, raw: v, details: d)
+        return Reading(level: v, raw: v, details: d, watched: mean)
     }
 
     private func ram() -> Reading? {

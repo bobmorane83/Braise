@@ -31,7 +31,7 @@ Moniteur d'activité pour la barre des menus du Mac : CPU, GPU, mémoire, donné
 - **Wi-Fi** : la fiche liste les points d'accès à portée ; un clic en rejoint un. macOS exige pour cela l'autorisation
   de localisation (Braise ne lit pas la position). Les mots de passe retenus vont dans le trousseau.
 - **Données** : la fiche montre les données reçues et envoyées depuis la dernière remise à zéro, au total et par appli, même après un redémarrage.
-- **Attention** : fait clignoter le libellé et la valeur d'une info dans la barre, sous ou sur un seuil, tout de suite ou après un délai ; chaque info a son seuil dans son unité, son délai et son rythme (allumé le temps choisi, puis éteint 300 ms), et peut aussi afficher une pastille clignotante dans le panneau.
+- **Alerte** : fait clignoter le libellé et la valeur d'une info dans la barre, sous ou sur un seuil, tout de suite ou après un délai ; chaque info a son seuil dans son unité, son délai et son rythme (allumé le temps choisi, puis éteint 300 ms), et peut aussi afficher une pastille clignotante dans le panneau.
 - **Batterie** : pendant la charge, une pile verte avec un éclair remplace le libellé dans la barre, et l'alerte s'arrête.
 - **Ordre** : dans les réglages, glisser les valeurs dans l'aperçu violet.
 - **Réglages** (clic droit ou roue dentée) : la liste montre chaque info telle qu'elle est dans la barre ; un clic ouvre sa fiche.
@@ -47,14 +47,14 @@ Moniteur d'activité pour la barre des menus du Mac : CPU, GPU, mémoire, donné
 
 macOS 13 ou plus récent, sur Mac Apple Silicon (M1 ou plus récent).
 
-1. Télécharger `Braise-1.6.dmg` depuis la page [Releases](https://github.com/bobmorane83/Braise/releases), l'ouvrir et glisser Braise dans Applications.
+1. Télécharger `Braise-1.6.1.dmg` depuis la page [Releases](https://github.com/bobmorane83/Braise/releases), l'ouvrir et glisser Braise dans Applications.
 2. Ouvrir Braise. L'app n'est pas notariée par Apple : macOS la bloque la première fois.
    Aller alors dans Réglages Système → Confidentialité et sécurité, puis cliquer sur « Ouvrir quand même ».
 
 ## Compiler
 
 Créer l'image disque : `./paquet.sh`. Compiler seulement : `./build.sh` (Command Line Tools suffisent), puis ouvrir `build/Braise.app`.
-Tester (Braise fermée, sinon la place manque dans la barre) : `build/Braise.app/Contents/MacOS/Braise --selftest`
+Tester (Braise fermée, sinon la place manque dans la barre) : `./test.sh`
 
 Aucune mesure ne quitte le Mac. Seule l'option « Qualité de liaison : Internet », désactivée par défaut, envoie un ping
 à 1.1.1.1 (Cloudflare) toutes les 5 secondes. Limites : le détail CPU et mémoire ne couvre que les processus

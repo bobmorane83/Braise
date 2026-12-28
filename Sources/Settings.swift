@@ -371,13 +371,13 @@ final class SettingsController: NSObject, NSWindowDelegate {
 
             var alert: EmberCheck?, rule: AlertRule?
             top += 10
-            section(tr("Attention", "Alert"), in: card, top); top += 20
+            section(tr("Alerte", "Alert"), in: card, top); top += 20
             if s == .auto {
                 put(text(tr("Clignote selon le réglage de l'info affichée.", "Blinks according to the settings of the item shown."), 13, .regular, .secondaryLabelColor), in: card, 18, top + 4, sheetW - 36, 18)
             }
             if let m = s.metric {
                 let at = top
-                alert = check(m == .disk ? tr("Si l'espace libre est", "Blink if free space is") : tr("Clignoter si la valeur est", "Blink if the value is"), tr("Fait clignoter le libellé et la valeur dans la barre, sous ou sur le seuil choisi", "Blinks the label and value in the bar, below or above the chosen threshold")
+                alert = check(m == .disk ? tr("Si l'espace libre est", "Blink if free space is") : m == .wifi ? tr("Clignoter si le signal est", "Blink if the signal is") : tr("Clignoter si la valeur est", "Blink if the value is"), tr("Fait clignoter le libellé et la valeur dans la barre, sous ou sur le seuil choisi", "Blinks the label and value in the bar, below or above the chosen threshold")
                               + (m == .band ? tr(". Compte le plus rapide des deux sens.", ". Uses the faster of the two directions.") : "")) { [unowned self] on in
                     if on, !self.inBar(m) { self.config.setAlertInPanel(true, m) }   // sinon elle ne clignoterait nulle part
                     self.config.alerts = on ? self.config.alerts + [m] : self.config.alerts.filter { $0 != m }
@@ -401,7 +401,7 @@ final class SettingsController: NSObject, NSWindowDelegate {
                 a.level.target = self; a.level.action = #selector(alertTyped(_:))
                 a.level.toolTip = m == .disk ? tr("Seuil : saisis une taille, par exemple 50 ou 1 To", "Threshold: type a size, for example 50 or 1 TB")
                     : m.alert.digits == nil ? tr("Seuil : saisis un débit, par exemple 2,5 ou 500 Ko/s", "Threshold: type a speed, for example 2.5 or 500 KB/s")
-                    : tr("Seuil : saisis une valeur de 0 à \(Int(m.alert.range.upperBound))", "Threshold: type a value from 0 to \(Int(m.alert.range.upperBound))")
+                    : tr("Seuil : saisis une valeur de \(Int(m.alert.range.lowerBound)) à \(Int(m.alert.range.upperBound))", "Threshold: type a value from \(Int(m.alert.range.lowerBound)) to \(Int(m.alert.range.upperBound))")
                 a.level.setAccessibilityLabel(s.title + tr(" : seuil", ": threshold"))
                 put(a.level, in: card, sheetW - 134, at + 1, 92, 24)
                 a.step.minValue = m.alert.range.lowerBound
@@ -477,7 +477,7 @@ final class SettingsController: NSObject, NSWindowDelegate {
         spacingValue.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
         spacingValue.textColor = .secondaryLabelColor
         put(spacingValue, in: general, controlX + 170, top + 5, 60, 17)
-        setting(tr("Séparation", "Spacing"), spacing, #selector(spacingChanged), help: tr("Écart entre les infos de la barre. 16 points : écart habituel de macOS.", "Gap between items in the bar. 16 points is the usual macOS gap."))
+        setting(tr("Séparation", "Spacing"), spacing, #selector(spacingChanged), help: tr("Écart entre les infos de la barre. 16 points : écart habituel de macOS. Le mode compact garde son propre écart.", "Gap between items in the bar. 16 points is the usual macOS gap. Compact mode keeps its own gap."))
         compact.onToggle = { [unowned self] on in self.config.compact = on }
         compact.toolTip = tr("Un seul fond pour toutes les infos et débits abrégés (« 12 M » pour 12 Mo/s).",
                              "A single background for all items and short speeds (“12 M” for 12 MB/s).")
@@ -619,13 +619,12 @@ final class SettingsController: NSObject, NSWindowDelegate {
         let key = config.palette ?? Ember.themes[0].name, p = Ember.palette(key)
         palette.selectItem(at: Ember.themes.firstIndex { $0.name == key } ?? Ember.themes.count)
         for (w, c) in [(calm, p[0]), (busy, p[2])] where Ember.hex(w.color) != Ember.hex(c) { w.color = c }
-        if Int(spacing.doubleValue.rounded()) != config.gap { spacing.doubleValue = Double(config.gap) }
+        if Int(spacing.doubleValue.rounded()) != config.spacing { spacing.doubleValue = Double(config.spacing) }
         spacingValue.stringValue = "\(config.spacing) pt"
         compact.state = config.compact ? .on : .off
         bubble.selectItem(at: BubbleStyle.allCases.firstIndex(of: config.bubble) ?? 0)
         dividers.state = config.dividers ? .on : .off
         dividers.isEnabled = config.compact && config.grouped
-        spacing.isEnabled = !(config.compact && config.grouped)   // l'écart compact est fixe
         if let h = config.background {
             backdrop.selectItem(at: (Ember.backgrounds.firstIndex { $0.hex == h } ?? Ember.backgrounds.count) + 1)
             if Ember.hex(well.color) != h, let c = Ember.color(hex: h) { well.color = c }
@@ -704,7 +703,7 @@ final class SettingsController: NSObject, NSWindowDelegate {
     }
     @objc private func spacingChanged() {
         let v = Int(spacing.doubleValue.rounded())
-        if v != config.gap { config.gap = v }
+        if v != config.spacing { config.spacing = v }
     }
     /// Ligne d'où vient un contrôle d'alerte.
     private func alertRow(_ c: NSControl) -> (Metric, AlertRule)? {

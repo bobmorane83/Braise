@@ -13,7 +13,7 @@ final class TileView: NSView {
     var split: [Ember.Split] = []
     var density = Density.normal
     var tinted = false
-    /// Attention : pastille allumée ou au temps faible du clignotement ; nil = pas d'alerte.
+    /// Alerte : pastille allumée ou au temps faible du clignotement ; nil = pas d'alerte.
     var alert: Bool? { didSet { if alert != oldValue { needsDisplay = true } } }
     var caption = ""   // stockage : « occupé / capacité », écrit dans la barre
     var charging = false

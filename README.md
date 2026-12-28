@@ -47,14 +47,14 @@ Wi-Fi reception, storage, disk reads and writes, battery, temperature, fans and 
 
 macOS 13 or later, on an Apple Silicon Mac (M1 or later).
 
-1. Download `Braise-1.6.dmg` from the [Releases](https://github.com/bobmorane83/Braise/releases) page, open it and drag Braise to Applications.
+1. Download `Braise-1.6.1.dmg` from the [Releases](https://github.com/bobmorane83/Braise/releases) page, open it and drag Braise to Applications.
 2. Open Braise. The app is not notarized by Apple, so macOS blocks it the first time.
    Go to System Settings → Privacy & Security and click “Open Anyway”.
 
 ## Build
 
 Create the disk image: `./paquet.sh`. Build only: `./build.sh` (the Command Line Tools are enough), then open `build/Braise.app`.
-Test (quit Braise first, or the menu bar runs out of room): `build/Braise.app/Contents/MacOS/Braise --selftest`
+Test (quit Braise first, or the menu bar runs out of room): `./test.sh`
 
 No measurement ever leaves your Mac. Only the “Link quality: Internet” option, off by default, sends a ping
 to 1.1.1.1 (Cloudflare) every 5 seconds. Limitations: CPU and memory details only cover the processes

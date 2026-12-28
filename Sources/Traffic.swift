@@ -7,9 +7,9 @@ final class AppTraffic {
     private let queue = DispatchQueue(label: "braise.traffic", qos: .utility)   // protège tout ce qui suit
     private var totals: [String: [UInt64]] = [:]   // chemin de l'app → [reçu, envoyé]
     private var since: Date
-    private var seen: [String: [UInt64]] = [:], owners: [String: String] = [:]   // clé : « nom.pid »
+    private var seen: [String: (volume: [UInt64], round: Int)] = [:], owners: [String: String] = [:]   // clé : « nom.pid »
     private var burst: [String: Double] = [:], bursts: [(volumes: [String: Double], seconds: Double)] = [], burstAt: TimeInterval = 0   // débits récents
-    private var round = 0, rest = "", savedAt: TimeInterval = 0
+    private var round = 0, rest: [UInt8] = [], savedAt: TimeInterval = 0
     private var pid: pid_t = 0, reader: DispatchSourceRead?, watcher: DispatchSourceProcess?, stopped = false
 
     init(store: UserDefaults) {
@@ -38,12 +38,12 @@ final class AppTraffic {
         argv.forEach { free($0) }
         posix_spawnattr_destroy(&how)
         guard failed == 0 else { close(master); close(slave); return retry() }
-        (seen, round, rest, pid, bursts) = ([:], 0, "", child, [])
+        (seen, round, rest, pid, bursts) = ([:], 0, [], child, [])
         let source = DispatchSource.makeReadSource(fileDescriptor: master, queue: queue)
         source.setEventHandler { [weak self] in
             var buf = [UInt8](repeating: 0, count: 65536)
             let n = read(master, &buf, buf.count)
-            if n > 0 { self?.receive(String(decoding: buf[..<n], as: UTF8.self)) }
+            if n > 0 { self?.receive(buf[..<n]) }
         }
         source.setCancelHandler { close(master); close(slave) }
         let end = DispatchSource.makeProcessSource(identifier: child, eventMask: .exit, queue: queue)
@@ -68,11 +68,22 @@ final class AppTraffic {
         }
     }
 
-    private func receive(_ text: String) {
-        var lines = (rest + text).replacingOccurrences(of: "\r", with: "").components(separatedBy: "\n")
-        rest = lines.removeLast()
-        lines.forEach(feed)
-        if ProcessInfo.processInfo.systemUptime - savedAt > 30 { save() }
+    /// En octets : une lecture peut s'arrêter au milieu d'une lettre accentuée. Seules les lignes entières deviennent du texte.
+    private func receive(_ bytes: some Sequence<UInt8>) {
+        rest += bytes
+        guard let end = rest.lastIndex(of: 10) else { return }
+        let lines = rest[..<end].split(separator: 10)
+        rest = Array(rest[(end + 1)...])
+        for l in lines { feed(String(decoding: l.filter { $0 != 13 }, as: UTF8.self)) }
+        if ProcessInfo.processInfo.systemUptime - savedAt > 30 { forgetEnded(); save() }
+    }
+    /// Oublie les processus terminés, une fois que nettop ne les cite plus : les oublier plus tôt les ferait compter deux fois.
+    private func forgetEnded() {
+        for (who, s) in seen where s.round < round - 1 {
+            guard let dot = who.lastIndex(of: "."), let p = pid_t(who[dot...].dropFirst()), kill(p, 0) != 0, errno == ESRCH else { continue }
+            seen[who] = nil
+            owners[who] = nil
+        }
     }
     /// « Nom.pid,reçu,envoyé, » ; une ligne d'en-tête ouvre chaque relevé.
     private func feed(_ line: String) {
@@ -80,8 +91,8 @@ final class AppTraffic {
         guard f.count >= 4 else { return }
         if f[1] == "bytes_in" { round += 1; closeBurst(); return }
         guard let i = UInt64(f[f.count - 3]), let o = UInt64(f[f.count - 2]) else { return }
-        let who = f[..<(f.count - 3)].joined(separator: ","), old = seen[who]
-        seen[who] = [i, o]
+        let who = f[..<(f.count - 3)].joined(separator: ","), old = seen[who]?.volume
+        seen[who] = ([i, o], round)
         // Le premier relevé contient le passé des connexions déjà ouvertes : il sert de point de départ.
         guard round > 1 else { return }
         let d = i >= old?[0] ?? 0 ? i - (old?[0] ?? 0) : i, u = o >= old?[1] ?? 0 ? o - (old?[1] ?? 0) : o
@@ -95,11 +106,11 @@ final class AppTraffic {
         if round > 2 { bursts = (bursts + [(burst, now - burstAt)]).suffix(3) }   // moyenne sur 6 secondes environ
         (burst, burstAt) = ([:], now)
     }
-    /// Débits du moment.
-    func rates(count: Int) -> [AppUsage] {
+    /// Débits du moment ; nil = pas encore de relevé complet.
+    func rates(count: Int) -> [AppUsage]? {
         queue.sync {
             let time = bursts.reduce(0) { $0 + $1.seconds }
-            guard time > 0 else { return [] }
+            guard time > 0 else { return nil }
             var sum: [String: Double] = [:]
             for b in bursts { sum.merge(b.volumes, uniquingKeysWith: +) }
             return sum.sorted { ($0.value, $0.key) > ($1.value, $1.key) }.prefix(count).map { AppUsage(name: AppSampler.title($0.key), path: $0.key, value: $0.value / time) }
@@ -132,6 +143,8 @@ final class AppTraffic {
                                         split: (Double($0.value[0]), Double($0.value[1]))) }, since)
         }
     }
-    /// Pour l'autotest : traite des lignes toutes faites.
-    func test(_ text: String) { queue.sync { receive(text) } }
+    /// Pour l'autotest : traite des octets tout faits, oublie les processus terminés, et dit combien sont suivis.
+    func test(_ bytes: [UInt8]) { queue.sync { receive(bytes) } }
+    func test(_ text: String) { test(Array(text.utf8)) }
+    func testForget() -> Int { queue.sync { forgetEnded(); return seen.count } }
 }

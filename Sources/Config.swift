@@ -51,7 +51,7 @@ enum Pace: Double, CaseIterable {
 
 final class Config {
     let store: UserDefaults
-    let available: Set<Metric>
+    private(set) var available: Set<Metric>
     var onChange: (() -> Void)?
 
     init(store: UserDefaults, available: Set<Metric>) {
@@ -60,6 +60,21 @@ final class Config {
     }
     func has(_ s: Slot) -> Bool { s.metric.map(available.contains) ?? true }
     private func set(_ v: Any?, _ k: String) { store.set(v, forKey: k); onChange?() }
+    /// Un capteur muet au lancement a fini par répondre.
+    func found(_ m: Set<Metric>) { available.formUnion(m) }
+    /// Infos demandées dans la barre mais que ce Mac ne donne pas pour l'instant.
+    var awaited: Set<Metric> { Set((store.stringArray(forKey: "bar") ?? []).compactMap(Metric.init)).subtracting(available) }
+    /// Enregistre une liste d'infos sans oublier celles qui sont absentes pour l'instant : elles gardent leur place après leur voisine.
+    private func setList(_ new: [String], _ k: String, default all: [String] = []) {
+        let old = store.stringArray(forKey: k) ?? all
+        var out = new
+        for (i, x) in old.enumerated() where !out.contains(x) {
+            guard let m = Metric(rawValue: x), !available.contains(m) else { continue }
+            let before = old[..<i].last(where: out.contains).flatMap(out.firstIndex)
+            out.insert(x, at: before.map { $0 + 1 } ?? 0)
+        }
+        set(out, k)
+    }
 
     /// De gauche à droite, dans l'ordre choisi. Jamais vide : sans icône, l'app deviendrait inaccessible.
     var bar: [Slot] {
@@ -70,14 +85,14 @@ final class Config {
             for s in keys.compactMap(Slot.init(key:)) where has(s) && !on.contains(s) { on.append(s) }
             return on.isEmpty ? [.auto] : on
         }
-        set { set(newValue.map(\.key), "bar") }
+        set { setList(newValue.map(\.key), "bar") }
     }
     var panel: [Metric] {
         get {
             let keys = store.stringArray(forKey: "panel")
             return Metric.allCases.filter { available.contains($0) && (keys?.contains($0.rawValue) ?? true) }
         }
-        set { set(newValue.map(\.rawValue), "panel") }
+        set { setList(newValue.map(\.rawValue), "panel", default: Metric.allCases.map(\.rawValue)) }
     }
     func parts(_ s: Slot) -> Parts {
         if s == .metric(.wifi), store.object(forKey: "parts.wifi") == nil { return .label }   // l'icône dit déjà tout
@@ -142,33 +157,37 @@ final class Config {
         get { store.string(forKey: "bubble").flatMap(BubbleStyle.init) ?? .both }
         set { set(newValue.rawValue, "bubble") }
     }
+    private static let bubbleDefault = ["cpu", "ram", "band", "wifi"]
     /// Lignes de la bulle : d'abord dans l'ordre de la barre, puis les autres.
     var bubbleMetrics: [Metric] {
         get {
-            let keys = store.stringArray(forKey: "bubble.metrics") ?? ["cpu", "ram", "band", "wifi"]
+            let keys = store.stringArray(forKey: "bubble.metrics") ?? Self.bubbleDefault
             let on = Metric.allCases.filter { $0.hasBubble && available.contains($0) && keys.contains($0.rawValue) }
             let first = bar.compactMap(\.metric).filter(on.contains)
             return first + on.filter { !first.contains($0) }
         }
-        set { set(newValue.map(\.rawValue), "bubble.metrics") }
+        set { setList(newValue.map(\.rawValue), "bubble.metrics", default: Self.bubbleDefault) }
     }
-    /// Attention : mesures dont le libellé et la valeur clignotent dans la barre, sous ou sur un seuil propre à chacune, dans son unité.
+    /// Alerte : mesures dont le libellé et la valeur clignotent dans la barre, sous ou sur un seuil propre à chacune, dans son unité.
     var alerts: [Metric] {
         get {
             let keys = store.stringArray(forKey: "alerts") ?? []
             return Metric.allCases.filter { available.contains($0) && keys.contains($0.rawValue) }
         }
-        set { set(newValue.map(\.rawValue), "alerts") }
+        set { setList(newValue.map(\.rawValue), "alerts") }
     }
     /// Stockage : clé à part, car la version 1.5 y gardait un pourcentage utilisé.
     private func alertKey(_ what: String, _ m: Metric) -> String { "alert.\(what)." + (m == .disk ? "disk.free" : m.rawValue) }
+    private func levelKey(_ m: Metric) -> String { alertKey("level", m) + (m == .wifi ? ".dbm" : "") }
     /// Au départ : « sous » quand c'est le manque qui inquiète (batterie, Wi-Fi, espace libre), « sur » sinon.
     func alertAbove(_ m: Metric) -> Bool { store.object(forKey: alertKey("above", m)) as? Bool ?? !(m.lowIsHot || m == .disk) }
     func alertLevel(_ m: Metric) -> Double {
-        (store.object(forKey: alertKey("level", m)) as? Double).map(m.alert.clamp) ?? (alertAbove(m) ? m.alert.high : m.alert.low)
+        // La version 1.6 gardait le seuil du Wi-Fi en pourcentage de réception : 0 % = -100 dBm, 100 % = -50 dBm.
+        if m == .wifi, store.object(forKey: levelKey(m)) == nil, let old = store.object(forKey: "alert.level.wifi") as? Double { return m.alert.clamp((old / 2 - 100).rounded()) }
+        return (store.object(forKey: levelKey(m)) as? Double).map(m.alert.clamp) ?? (alertAbove(m) ? m.alert.high : m.alert.low)
     }
     func setAlertAbove(_ v: Bool, _ m: Metric) { set(v, alertKey("above", m)) }
-    func setAlertLevel(_ v: Double, _ m: Metric) { set(v, alertKey("level", m)) }
+    func setAlertLevel(_ v: Double, _ m: Metric) { set(v, levelKey(m)) }
     func alertPace(_ m: Metric) -> Pace {
         Pace(rawValue: store.object(forKey: alertKey("pace", m)) as? Double ?? store.double(forKey: "alert.pace")) ?? .normal
     }
@@ -187,8 +206,14 @@ final class Config {
         return alertAbove(m) ? v > alertLevel(m) : v < alertLevel(m)
     }
     static let compactGap = 9
-    /// Écart réellement appliqué entre les infos.
-    var spacing: Int { compact && grouped ? Self.compactGap : gap }
+    /// Écart réellement appliqué entre les infos. Le mode compact a le sien, plus serré au départ.
+    var spacing: Int {
+        get {
+            guard compact, grouped else { return gap }
+            return (store.object(forKey: "gap.compact") as? Int).map { min(Self.gaps.upperBound, max(Self.gaps.lowerBound, $0)) } ?? Self.compactGap
+        }
+        set { if compact, grouped { set(newValue, "gap.compact") } else { gap = newValue } }
+    }
     /// Fond des icônes, en RRVVBBAA ; nil = aucun.
     var background: String? {
         get { store.string(forKey: "background") }
