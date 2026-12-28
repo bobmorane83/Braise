@@ -469,7 +469,15 @@ final class SettingsController: NSObject, NSWindowDelegate {
     @objc func resetAll() { config.reset() }
     private func setLogin(_ on: Bool) {
         do { if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() } }
-        catch { NSAlert(error: error).runModal() }
+        catch {
+            // Cas courant : une copie de Braise, ouverte depuis un autre dossier, est déjà inscrite.
+            let a = NSAlert()
+            a.messageText = on ? "macOS refuse l'ouverture au démarrage" : "macOS refuse de retirer l'ouverture au démarrage"
+            a.informativeText = "Une autre copie de Braise est peut-être déjà inscrite. Retire « Braise » de la liste des éléments d'ouverture, puis réessaie.\n\n(\(error.localizedDescription))"
+            a.addButton(withTitle: "Ouvrir la liste")
+            a.addButton(withTitle: "Annuler")
+            if a.runModal() == .alertFirstButtonReturn { SMAppService.openSystemSettingsLoginItems() }
+        }
         sync()
     }
     /// Pour l'autotest : actionne la vraie case.

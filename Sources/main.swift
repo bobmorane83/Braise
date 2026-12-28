@@ -1,4 +1,5 @@
 import AppKit
+import ServiceManagement
 
 /// Choisit la mesure qui s'écarte le plus de son niveau habituel.
 struct AutoPicker {
@@ -791,6 +792,11 @@ if args.count == 3, args[1] == "--iconset" {
         try pngData(Ember.appIcon(CGFloat(s))).write(to: dir.appendingPathComponent("icon_\(s)x\(s).png"))
         try pngData(Ember.appIcon(CGFloat(s * 2))).write(to: dir.appendingPathComponent("icon_\(s)x\(s)@2x.png"))
     }
+} else if let i = args.firstIndex(of: "--demarrage") {   // `--demarrage [oui]` : état de l'ouverture au démarrage, ou l'active
+    let s = SMAppService.mainApp
+    print("avant :", s.status.rawValue)
+    if args.last == "oui", i < args.count - 1 { do { try s.register() } catch { print("refus :", error) } }
+    print("après :", s.status.rawValue, "(1 = active)")
 } else if args.contains("--wifi") {
     app.setActivationPolicy(.accessory)
     wifiReport()
