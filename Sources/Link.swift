@@ -6,8 +6,8 @@ enum LinkMode: String, CaseIterable {
     case off, wifi, internet
     var title: String {
         switch self {
-        case .off: return "Aucune"
-        case .wifi: return "Signal Wi-Fi"
+        case .off: return tr("Aucune", "None")
+        case .wifi: return tr("Signal Wi-Fi", "Wi-Fi signal")
         case .internet: return "Internet"
         }
     }
@@ -15,7 +15,7 @@ enum LinkMode: String, CaseIterable {
 
 enum Quality: Int {
     case unknown, good, fair, poor
-    var title: String { ["En mesure", "Bonne", "Moyenne", "Mauvaise"][rawValue] }
+    var title: String { [tr("En mesure", "Measuring"), tr("Bonne", "Good"), tr("Moyenne", "Fair"), tr("Mauvaise", "Poor")][rawValue] }
 
     static func signal(_ dBm: Double) -> Quality { dBm >= -65 ? .good : dBm >= -75 ? .fair : .poor }
     /// `replies` : latences en ms des derniers essais, nil = perdu.
@@ -49,26 +49,26 @@ final class LinkProbe {
         pingIfDue()
         let r = lock.withLock { replies }, ok = r.compactMap { $0 }.sorted()
         let q = Quality.internet(r)
-        return Link(quality: q, details: [("Liaison", q.title), radio.details.first { $0.name != "Liaison" } ?? ("Réseau", "–"),
-                                          ("Latence", ok.isEmpty ? "–" : decimal(ok[ok.count / 2], 0) + " ms"),
-                                          ("Pertes", r.isEmpty ? "–" : "\(r.count - ok.count) sur \(r.count)")])
+        return Link(quality: q, details: [(tr("Liaison", "Link"), q.title), radio.details.dropFirst().first ?? (tr("Réseau", "Network"), "–"),
+                                          (tr("Latence", "Latency"), ok.isEmpty ? "–" : decimal(ok[ok.count / 2], 0) + " ms"),
+                                          (tr("Pertes", "Lost"), r.isEmpty ? "–" : tr("\(r.count - ok.count) sur \(r.count)", "\(r.count - ok.count) of \(r.count)"))])
     }
 
     private func local() -> Link {
         let state = SCDynamicStoreCopyValue(nil, "State:/Network/Global/IPv4" as CFString) as? [String: Any]
         guard let primary = state?["PrimaryInterface"] as? String else {
             signals = []
-            return Link(quality: .poor, details: [("Liaison", Quality.poor.title), ("Réseau", "Hors ligne")])
+            return Link(quality: .poor, details: [(tr("Liaison", "Link"), Quality.poor.title), (tr("Réseau", "Network"), tr("Hors ligne", "Offline"))])
         }
         // Derrière un VPN, l'interface principale est virtuelle : c'est la radio qui compte.
         if let w = CWWiFiClient.shared().interface(), w.rssiValue() < 0, primary == w.interfaceName || !primary.hasPrefix("en") {
             signals = (signals + [Double(w.rssiValue())]).suffix(3)
             let mean = signals.reduce(0, +) / Double(signals.count), q = Quality.signal(mean)
-            return Link(quality: q, details: [("Liaison", q.title), ("Signal Wi-Fi", decimal(mean, 0) + " dBm"),
-                                              ("Débit radio", decimal(w.transmitRate(), 0) + " Mbit/s")])
+            return Link(quality: q, details: [(tr("Liaison", "Link"), q.title), (tr("Signal Wi-Fi", "Wi-Fi signal"), decimal(mean, 0) + " dBm"),
+                                              (tr("Débit radio", "Link speed"), decimal(w.transmitRate(), 0) + " Mbit/s")])
         }
         signals = []
-        return Link(quality: .good, details: [("Liaison", Quality.good.title), ("Réseau", "Filaire (\(primary))")])
+        return Link(quality: .good, details: [(tr("Liaison", "Link"), Quality.good.title), (tr("Réseau", "Network"), tr("Filaire (\(primary))", "Wired (\(primary))"))])
     }
 
     private func pingIfDue() {

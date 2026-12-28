@@ -152,16 +152,16 @@ final class SettingsController: NSObject, NSWindowDelegate {
     private let hint = NSTextField(labelWithString: "")
     private let rate = NSPopUpButton(), graphWidth = NSPopUpButton(), density = NSPopUpButton()
     private let backdrop = NSPopUpButton(), well = NSColorWell()
-    private let palette = NSPopUpButton(), calm = NSColorWell(), busy = NSColorWell(), link = NSPopUpButton()
+    private let palette = NSPopUpButton(), calm = NSColorWell(), busy = NSColorWell(), link = NSPopUpButton(), language = NSPopUpButton()
     private let spacing = NSSlider(), spacingValue = NSTextField(labelWithString: "")
-    private let login = EmberCheck("Ouvrir au démarrage")
+    private let login = EmberCheck(tr("Ouvrir au démarrage", "Open at login"))
     private static let width: CGFloat = 764
 
     init(_ c: Config) {
         config = c
         window = NSWindow(contentRect: .zero, styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
         super.init()
-        window.title = "Réglages de Braise"
+        window.title = tr("Réglages de Braise", "Braise Settings")
         window.isReleasedWhenClosed = false
         window.delegate = self
         build()
@@ -183,7 +183,7 @@ final class SettingsController: NSObject, NSWindowDelegate {
             p.addSubview(v)
         }
         var y: CGFloat = 16
-        preview.toolTip = "Glisse une valeur pour changer sa place dans la barre"
+        preview.toolTip = tr("Glisse une valeur pour changer sa place dans la barre", "Drag a value to change its place in the bar")
         preview.onReorder = { [unowned self] o in if o != self.config.bar { self.config.bar = o } }
         put(preview, in: page, pad, y, inner, 44); y += 50
         hint.font = .systemFont(ofSize: 11)
@@ -191,15 +191,16 @@ final class SettingsController: NSObject, NSWindowDelegate {
         put(hint, in: page, pad + 4, y, inner - 8, 16); y += 26
 
         let xs: [CGFloat] = [308, 366, 424, 480, 542, 600, 652, 704]   // centres des cases
-        for (t, x) in zip(["Barre", "Panneau", "Libellé", "Icône", "Colonnes", "Valeur", "Empilé", "Teinté"], xs) {
+        for (k, x) in xs.enumerated() {
+            let t = [tr("Barre", "Bar"), tr("Panneau", "Panel"), tr("Libellé", "Label"), tr("Icône", "Icon"), tr("Colonnes", "Graph"), tr("Valeur", "Value"), tr("Empilé", "Stacked"), tr("Teinté", "Tinted")][k]
             let l = text(t, 11, .semibold, .secondaryLabelColor)
             l.alignment = .center
-            if t == "Teinté" { l.toolTip = "Colore les chiffres selon leur niveau, avec le thème des graphes" }
-            if t == "Icône" { l.toolTip = "Remplace le texte du libellé par une icône" }
-            if t == "Empilé" { l.toolTip = "Place la valeur sous le libellé" }
+            if k == 7 { l.toolTip = tr("Colore les chiffres selon leur niveau, avec le thème des graphes", "Colors the numbers by level, using the graph theme") }
+            if k == 3 { l.toolTip = tr("Remplace le texte du libellé par une icône", "Replaces the label text with an icon") }
+            if k == 6 { l.toolTip = tr("Place la valeur sous le libellé", "Puts the value below the label") }
             put(l, in: page, pad + x - 35, y, 70, 16)
         }
-        put(text("Informations", 11, .semibold, .secondaryLabelColor), in: page, pad + 14, y, 200, 16)
+        put(text(tr("Informations", "Items"), 11, .semibold, .secondaryLabelColor), in: page, pad + 14, y, 200, 16)
         y += 20
         let table = Card()
         put(table, in: page, pad, y, inner, CGFloat(Slot.all.count) * rowH + 12)
@@ -209,25 +210,25 @@ final class SettingsController: NSObject, NSWindowDelegate {
             live.inverted = s.metric?.lowIsHot ?? false
             put(live, in: table, 14, ry, 28, 28)
             put(text(s.title, 13, .medium, ok ? .labelColor : .tertiaryLabelColor), in: table, 54, ry + 5, 130, 18)
-            let value = text(ok ? "–" : "absent de ce Mac", 11.5, .regular, ok ? .secondaryLabelColor : .tertiaryLabelColor)
+            let value = text(ok ? "–" : tr("absent de ce Mac", "not on this Mac"), 11.5, .regular, ok ? .secondaryLabelColor : .tertiaryLabelColor)
             value.alignment = .right
             put(value, in: table, 150, ry + 6, 140, 17)
             func check(_ what: String, _ x: CGFloat, _ f: @escaping (Bool) -> Void) -> EmberCheck {
-                let c = EmberCheck("\(s.title) : \(what)")
+                let c = EmberCheck(s.title + tr(" : ", ": ") + what)
                 c.isEnabled = ok
                 c.onToggle = f
                 put(c, in: table, x - 13, ry + 1, 26, 26)
                 return c
             }
-            let bar = check("dans la barre", xs[0]) { [unowned self] on in
+            let bar = check(tr("dans la barre", "in the bar"), xs[0]) { [unowned self] on in
                 self.config.bar = on ? self.config.bar + [s] : self.config.bar.filter { $0 != s }
             }
             let panel = s.metric.map { m in
-                check("dans le panneau", xs[1]) { [unowned self] on in
+                check(tr("dans le panneau", "in the panel"), xs[1]) { [unowned self] on in
                     self.config.panel = on ? self.config.panel + [m] : self.config.panel.filter { $0 != m }
                 }
             }
-            let parts: [(Parts, EmberCheck)] = [(.label, "libellé", 2), (.columns, "colonnes", 4), (.value, "valeur", 5), (.stacked, "valeur sous le libellé", 6), (.tinted, "chiffres colorés selon leur niveau", 7)].map { p, n, k in
+            let parts: [(Parts, EmberCheck)] = [(.label, tr("libellé", "label"), 2), (.columns, tr("colonnes", "graph"), 4), (.value, tr("valeur", "value"), 5), (.stacked, tr("valeur sous le libellé", "value below the label"), 6), (.tinted, tr("chiffres colorés selon leur niveau", "numbers colored by level"), 7)].map { p, n, k in
                 (p, check(n, xs[k]) { [unowned self] on in
                     self.config.setParts(on ? self.config.parts(s).union(p) : self.config.parts(s).subtracting(p), s)
                 })
@@ -235,7 +236,7 @@ final class SettingsController: NSObject, NSWindowDelegate {
             let icon = NSPopUpButton()
             icon.isBordered = false
             icon.imagePosition = .imageOnly
-            for (v, name) in [("", "Texte")] + (s.metric?.icons.map { ($0.symbol, $0.name) } ?? [("auto", "Icône")]) {
+            for (v, name) in [("", tr("Texte", "Text"))] + (s.metric?.icons.map { ($0.symbol, $0.name) } ?? [("auto", tr("Icône", "Icon"))]) {
                 icon.addItem(withTitle: name)
                 icon.lastItem?.representedObject = v
                 icon.lastItem?.image = v.isEmpty ? Self.textIcon(s.metric?.short ?? "Abc")
@@ -243,36 +244,36 @@ final class SettingsController: NSObject, NSWindowDelegate {
             }
             icon.identifier = NSUserInterfaceItemIdentifier(s.key)
             icon.target = self; icon.action = #selector(iconChanged(_:))
-            icon.toolTip = s == .auto ? "Texte, ou icône de la mesure affichée" : "Texte ou icône à afficher comme libellé"
-            icon.setAccessibilityLabel("\(s.title) : icône")
+            icon.toolTip = s == .auto ? tr("Texte, ou icône de la mesure affichée", "Text, or the icon of the item shown") : tr("Texte ou icône à afficher comme libellé", "Text or icon to show as the label")
+            icon.setAccessibilityLabel(s.title + tr(" : icône", ": icon"))
             put(icon, in: table, xs[3] - 28, ry + 2, 56, 24)
             rows.append(Row(slot: s, live: live, value: value, bar: bar, panel: panel, icon: icon, parts: parts))
         }
         y += table.frame.height + 14
 
         let general = Card()
-        put(general, in: page, pad, y, inner, 198)
-        put(text("Rafraîchissement", 13), in: general, 14, 14, 130, 18)
-        rate.addItems(withTitles: ["1 seconde", "2 secondes", "5 secondes"])
+        put(general, in: page, pad, y, inner, 218)
+        put(text(tr("Rafraîchissement", "Refresh"), 13), in: general, 14, 14, 130, 18)
+        rate.addItems(withTitles: [tr("1 seconde", "1 second"), tr("2 secondes", "2 seconds"), tr("5 secondes", "5 seconds")])
         rate.target = self; rate.action = #selector(rateChanged)
         put(rate, in: general, 152, 10, 140, 26)
-        put(text("Largeur des graphes", 13), in: general, 434, 14, 140, 18)
-        graphWidth.addItems(withTitles: ["Petite", "Moyenne", "Grande"])
+        put(text(tr("Largeur des graphes", "Graph width"), 13), in: general, 434, 14, 140, 18)
+        graphWidth.addItems(withTitles: [tr("Petite", "Small"), tr("Moyenne", "Medium"), tr("Grande", "Large")])
         graphWidth.target = self; graphWidth.action = #selector(widthChanged)
         put(graphWidth, in: general, 578, 10, 138, 26)
-        put(text("Densité des graphes", 13), in: general, 14, 90, 130, 18)
+        put(text(tr("Densité des graphes", "Graph density"), 13), in: general, 14, 82, 130, 18)
         density.addItems(withTitles: Density.allCases.map(\.title))
         density.target = self; density.action = #selector(densityChanged)
-        density.toolTip = "Plus de colonnes, plus fines, dans la même largeur : l'historique affiché est plus long."
-        put(density, in: general, 152, 86, 140, 26)
-        put(text("Qualité de liaison", 13), in: general, 434, 90, 140, 18)
+        density.toolTip = tr("Plus de colonnes, plus fines, dans la même largeur : l'historique affiché est plus long.", "More, thinner bars in the same width: shows a longer history.")
+        put(density, in: general, 152, 78, 140, 26)
+        put(text(tr("Qualité de liaison", "Link quality"), 13), in: general, 434, 82, 140, 18)
         for m in LinkMode.allCases { link.addItem(withTitle: m.title) }
         link.target = self; link.action = #selector(linkChanged)
-        link.toolTip = "Point de couleur devant les débits de la bande passante. « Internet » envoie un ping à \(LinkProbe.host) toutes les 5 secondes."
-        put(link, in: general, 578, 86, 138, 26)
-        put(text("Couleur des graphes", 13), in: general, 14, 128, 136, 18)
+        link.toolTip = tr("Point de couleur devant les débits de la bande passante. « Internet » envoie un ping à \(LinkProbe.host) toutes les 5 secondes.", "Colored dot next to the bandwidth values. “Internet” pings \(LinkProbe.host) every 5 seconds.")
+        put(link, in: general, 578, 78, 138, 26)
+        put(text(tr("Couleur des graphes", "Graph colors"), 13), in: general, 14, 116, 136, 18)
         for t in Ember.themes {
-            palette.addItem(withTitle: t.name)
+            palette.addItem(withTitle: Ember.title(t.name))
             palette.lastItem?.image = NSImage(size: NSSize(width: 26, height: 12), flipped: false) { r in
                 let p = Ember.palette(t.name)
                 for (i, h) in [5.0, 7, 9, 12].enumerated() {
@@ -282,19 +283,19 @@ final class SettingsController: NSObject, NSWindowDelegate {
                 return true
             }
         }
-        palette.addItem(withTitle: "Personnalisé")
+        palette.addItem(withTitle: tr("Personnalisé", "Custom"))
         palette.target = self; palette.action = #selector(paletteChanged)
-        put(palette, in: general, 152, 124, 140, 26)
-        for (w, x, name) in [(calm, 304.0, "Calme"), (busy, 404.0, "Chargé")] {
+        put(palette, in: general, 152, 112, 140, 26)
+        for (w, x, name) in [(calm, 304.0, tr("Calme", "Calm")), (busy, 404.0, tr("Chargé", "Busy"))] {
             w.target = self; w.action = #selector(paletteWellChanged)
-            w.setAccessibilityLabel("Couleur des graphes : \(name.lowercased())")
-            put(w, in: general, x, 125, 44, 24)
-            put(text(name, 11, .regular, .secondaryLabelColor), in: general, x + 50, 130, 48, 16)
+            w.setAccessibilityLabel(tr("Couleur des graphes : ", "Graph color: ") + name.lowercased())
+            put(w, in: general, x, 113, 44, 24)
+            put(text(name, 11, .regular, .secondaryLabelColor), in: general, x + 50, 118, 48, 16)
         }
-        put(text("Fond des icônes", 13), in: general, 14, 52, 130, 18)
-        backdrop.addItem(withTitle: "Aucun")
+        put(text(tr("Fond des icônes", "Icon background"), 13), in: general, 14, 48, 130, 18)
+        backdrop.addItem(withTitle: tr("Aucun", "None"))
         for b in Ember.backgrounds {
-            backdrop.addItem(withTitle: b.name)
+            backdrop.addItem(withTitle: Ember.title(b.name))
             backdrop.lastItem?.image = NSImage(size: NSSize(width: 22, height: 12), flipped: false) { r in
                 let p = NSBezierPath(roundedRect: r.insetBy(dx: 0.5, dy: 0.5), xRadius: 5.5, yRadius: 5.5)
                 Ember.color(hex: b.hex)?.setFill()
@@ -304,34 +305,39 @@ final class SettingsController: NSObject, NSWindowDelegate {
                 return true
             }
         }
-        backdrop.addItem(withTitle: "Personnalisé")
+        backdrop.addItem(withTitle: tr("Personnalisé", "Custom"))
         backdrop.target = self; backdrop.action = #selector(backdropChanged)
-        put(backdrop, in: general, 152, 48, 140, 26)
+        put(backdrop, in: general, 152, 44, 140, 26)
         NSColorPanel.shared.showsAlpha = true
         well.target = self; well.action = #selector(wellChanged)
-        well.toolTip = "Choisir une autre couleur"
-        well.setAccessibilityLabel("Couleur de fond des icônes")
-        put(well, in: general, 304, 49, 44, 24)
-        put(text("Séparation", 13), in: general, 434, 52, 76, 18)
+        well.toolTip = tr("Choisir une autre couleur", "Choose another color")
+        well.setAccessibilityLabel(tr("Couleur de fond des icônes", "Icon background color"))
+        put(well, in: general, 304, 45, 44, 24)
+        put(text(tr("Séparation", "Spacing"), 13), in: general, 434, 48, 76, 18)
         spacing.minValue = Double(Config.gaps.lowerBound)
         spacing.maxValue = Double(Config.gaps.upperBound)
         spacing.trackFillColor = Ember.accent(0.4)
         spacing.target = self; spacing.action = #selector(spacingChanged)
-        spacing.toolTip = "Écart entre les infos de la barre. 16 points : écart habituel de macOS."
-        spacing.setAccessibilityLabel("Séparation entre les infos")
-        put(spacing, in: general, 518, 49, 150, 24)
+        spacing.toolTip = tr("Écart entre les infos de la barre. 16 points : écart habituel de macOS.", "Gap between items in the bar. 16 points is the usual macOS gap.")
+        spacing.setAccessibilityLabel(tr("Séparation entre les infos", "Spacing between items"))
+        put(spacing, in: general, 518, 45, 150, 24)
         spacingValue.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
         spacingValue.textColor = .secondaryLabelColor
         spacingValue.alignment = .right
-        put(spacingValue, in: general, 674, 53, 42, 17)
+        put(spacingValue, in: general, 674, 49, 42, 17)
+        put(text(tr("Langue", "Language"), 13), in: general, 14, 150, 130, 18)
+        language.addItems(withTitles: Language.allCases.map(\.title))
+        language.target = self; language.action = #selector(languageChanged)
+        language.toolTip = tr("« Automatique » suit la langue du Mac.", "“Automatic” follows your Mac’s language.")
+        put(language, in: general, 152, 146, 140, 26)
         login.onToggle = { [unowned self] on in self.setLogin(on) }
-        put(login, in: general, 9, 162, 26, 26)
-        put(text("Ouvrir au démarrage du Mac", 13), in: general, 40, 166, 220, 18)
-        let everything = NSButton(title: "Tout afficher", target: self, action: #selector(showAll))
-        let reset = NSButton(title: "Par défaut", target: self, action: #selector(resetAll))
-        put(reset, in: general, inner - 236, 161, 104, 28)
-        put(everything, in: general, inner - 130, 161, 118, 28)
-        y += 198 + 18
+        put(login, in: general, 9, 180, 26, 26)
+        put(text(tr("Ouvrir au démarrage du Mac", "Open at login"), 13), in: general, 40, 184, 240, 18)
+        let everything = NSButton(title: tr("Tout afficher", "Show all"), target: self, action: #selector(showAll))
+        let reset = NSButton(title: tr("Par défaut", "Defaults"), target: self, action: #selector(resetAll))
+        put(reset, in: general, inner - 236, 179, 104, 28)
+        put(everything, in: general, inner - 130, 179, 118, 28)
+        y += 218 + 18
 
         page.frame = NSRect(x: 0, y: 0, width: Self.width, height: y)
         window.setContentSize(page.frame.size)
@@ -362,7 +368,7 @@ final class SettingsController: NSObject, NSWindowDelegate {
             let on = bar.contains(r.slot)
             r.bar.state = on ? .on : .off
             r.bar.isEnabled = config.has(r.slot) && !(on && bar.count == 1)   // au moins une icône
-            r.bar.toolTip = on && bar.count == 1 ? "Il faut garder au moins une icône" : nil
+            r.bar.toolTip = on && bar.count == 1 ? tr("Il faut garder au moins une icône", "At least one icon must stay") : nil
             if let p = r.panel { p.state = r.slot.metric.map(panel.contains) == true ? .on : .off }
             let parts = config.parts(r.slot), symbol = config.icon(r.slot, r.slot.metric ?? .cpu)
             r.icon.selectItem(at: r.slot == .auto ? (symbol == nil ? 0 : 1) : (r.slot.metric?.icons.firstIndex { $0.symbol == symbol }.map { $0 + 1 } ?? 0))
@@ -372,12 +378,12 @@ final class SettingsController: NSObject, NSWindowDelegate {
                 if p == .tinted {   // vaut aussi pour la tuile du panneau
                     let tile = r.slot.metric.map(panel.contains) == true
                     c.isEnabled = config.has(r.slot) && (tile || on && (parts.contains(.value) || symbol == "wifi" && parts.contains(.label)))
-                    c.toolTip = r.slot == .metric(.band) ? "Colore les nombres selon le débit ; les flèches restent bleue et orange"
-                        : "Colore les chiffres selon leur niveau, avec le thème des graphes"
+                    c.toolTip = r.slot == .metric(.band) ? tr("Colore les nombres selon le débit ; les flèches restent bleue et orange", "Colors the numbers by speed; the arrows stay blue and orange")
+                        : tr("Colore les chiffres selon leur niveau, avec le thème des graphes", "Colors the numbers by level, using the graph theme")
                 } else if p == .stacked {
                     let can = r.slot.metric?.canStack ?? true
                     c.isEnabled = on && can && parts.isSuperset(of: [.label, .value])
-                    c.toolTip = can ? "Place la valeur sous le libellé ou l'icône" : "Déjà sur deux lignes"
+                    c.toolTip = can ? tr("Place la valeur sous le libellé ou l'icône", "Puts the value below the label or icon") : tr("Déjà sur deux lignes", "Already on two lines")
                 } else {
                     c.isEnabled = on && parts.content != p   // au moins un élément
                 }
@@ -386,6 +392,7 @@ final class SettingsController: NSObject, NSWindowDelegate {
         rate.selectItem(at: [1.0, 2.0, 5.0].firstIndex(of: config.interval) ?? 1)
         graphWidth.selectItem(at: [4, 8, 12].firstIndex(of: config.columns) ?? 1)
         density.selectItem(at: config.density.rawValue)
+        language.selectItem(at: Language.allCases.firstIndex(of: config.language) ?? 0)
         link.selectItem(at: LinkMode.allCases.firstIndex(of: config.link) ?? 0)
         let key = config.palette ?? Ember.themes[0].name, p = Ember.palette(key)
         palette.selectItem(at: Ember.themes.firstIndex { $0.name == key } ?? Ember.themes.count)
@@ -423,13 +430,15 @@ final class SettingsController: NSObject, NSWindowDelegate {
         preview.show(config.bar, images, gap: CGFloat(config.gap))
         let room = NSScreen.main.map { $0.auxiliaryTopRightArea?.width ?? $0.frame.width / 2 } ?? 700
         let wide = preview.total > room * 0.6
-        hint.stringValue = "Place occupée dans la barre : \(Int(preview.total)) points."
-            + (!wide ? (config.bar.count > 1 ? " Glisse les valeurs ci-dessus pour changer leur ordre." : "") : config.grouped ? " macOS risque de masquer toute l'icône groupée, faute de place."
-                : " macOS risque de masquer des icônes, faute de place.")
+        hint.stringValue = tr("Place occupée dans la barre : \(Int(preview.total)) points.", "Space used in the menu bar: \(Int(preview.total)) points.")
+            + (!wide ? (config.bar.count > 1 ? tr(" Glisse les valeurs ci-dessus pour changer leur ordre.", " Drag the values above to reorder them.") : "") : config.grouped ? tr(" macOS risque de masquer toute l'icône groupée, faute de place.", " macOS may hide the whole grouped icon for lack of room.")
+                : tr(" macOS risque de masquer des icônes, faute de place.", " macOS may hide some icons for lack of room."))
         hint.textColor = wide ? Ember.accent(0.6) : .secondaryLabelColor
     }
 
     @objc private func rateChanged() { config.interval = [1.0, 2.0, 5.0][rate.indexOfSelectedItem] }
+    @objc private func languageChanged() { config.language = Language.allCases[language.indexOfSelectedItem] }
+    func chooseLanguage(_ l: Language) { language.selectItem(withTitle: l.title); language.sendAction(language.action, to: language.target) }
     @objc private func linkChanged() { config.link = LinkMode.allCases[link.indexOfSelectedItem] }
     @objc private func paletteChanged() {
         let i = palette.indexOfSelectedItem
@@ -472,10 +481,10 @@ final class SettingsController: NSObject, NSWindowDelegate {
         catch {
             // Cas courant : une copie de Braise, ouverte depuis un autre dossier, est déjà inscrite.
             let a = NSAlert()
-            a.messageText = on ? "macOS refuse l'ouverture au démarrage" : "macOS refuse de retirer l'ouverture au démarrage"
-            a.informativeText = "Une autre copie de Braise est peut-être déjà inscrite. Retire « Braise » de la liste des éléments d'ouverture, puis réessaie.\n\n(\(error.localizedDescription))"
-            a.addButton(withTitle: "Ouvrir la liste")
-            a.addButton(withTitle: "Annuler")
+            a.messageText = on ? tr("macOS refuse l'ouverture au démarrage", "macOS refused to open Braise at login") : tr("macOS refuse de retirer l'ouverture au démarrage", "macOS refused to stop opening Braise at login")
+            a.informativeText = tr("Une autre copie de Braise est peut-être déjà inscrite. Retire « Braise » de la liste des éléments d'ouverture, puis réessaie.\n\n(\(error.localizedDescription))", "Another copy of Braise may already be registered. Remove “Braise” from the login items list, then try again.\n\n(\(error.localizedDescription))")
+            a.addButton(withTitle: tr("Ouvrir la liste", "Open the list"))
+            a.addButton(withTitle: tr("Annuler", "Cancel"))
             if a.runModal() == .alertFirstButtonReturn { SMAppService.openSystemSettingsLoginItems() }
         }
         sync()

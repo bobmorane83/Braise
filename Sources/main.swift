@@ -54,7 +54,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
     private var closed: (slot: Slot, time: TimeInterval)?
     private var picked: Metric?   // mesure détaillée dans le panneau ; nil = suit le mode automatique
 
-    init(store: UserDefaults) { self.store = store }
+    init(store: UserDefaults) {
+        self.store = store
+        Language.current = Language.saved(in: store).resolved
+        super.init()
+    }
 
     private var shown: Metric { picked ?? auto.current }
     private var settingsOpen: Bool { settings?.window.isVisible ?? false }
@@ -81,6 +85,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
     /// Applique la configuration : icônes, tuiles, cadence.
     private func apply() {
         Ember.palette = Ember.palette(config.palette)
+        let spoken = config.language.resolved
+        if spoken != Language.current {
+            Language.current = spoken
+            NSApp.mainMenu = shortcuts()
+            DispatchQueue.main.async { self.translateSettings() }   // la liste qui vient de servir est dans cette fenêtre
+        }
         let mode = config.link
         sysQueue.async { self.system.linkMode = mode }
         let wanted = config.grouped ? [] : config.bar
@@ -157,7 +167,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
     private func join(_ ap: AccessPoint, _ step: JoinStep = .saved) {
         guard !ap.current, networks.joining == nil else { return }
         if networks.isEnterprise(ap.id) {
-            return tell("« \(ap.name) » est un réseau d'entreprise", "Il demande un identifiant : rejoins-le depuis Réglages Système → Wi-Fi.")
+            return tell(tr("« \(ap.name) » est un réseau d'entreprise", "“\(ap.name)” is an enterprise network"), tr("Il demande un identifiant : rejoins-le depuis Réglages Système → Wi-Fi.", "It needs a user name: join it from System Settings → Wi-Fi."))
         }
         guard ap.secured else { return connect(ap, nil, orElse: nil) }
         switch step {
@@ -181,9 +191,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
         networks.join(ap.id, password: password) { [weak self] failure in
             switch failure {
             case nil: if keep, let password { Networks.remember(password, ap.name) }
-            case .gone?: self?.tell("Point d'accès introuvable", "« \(ap.name) » n'est plus à portée.")
+            case .gone?: self?.tell(tr("Point d'accès introuvable", "Access point not found"), tr("« \(ap.name) » n'est plus à portée.", "“\(ap.name)” is no longer in range."))
             case .other(let why)?:
-                if let next { self?.join(ap, next) } else { self?.tell("Connexion impossible à « \(ap.name) »", why) }
+                if let next { self?.join(ap, next) } else { self?.tell(tr("Connexion impossible à « \(ap.name) »", "Could not connect to “\(ap.name)”"), why) }
             }
             self?.tick()
         }
@@ -191,17 +201,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
 
     private func ask(_ ap: AccessPoint, failed: Bool) {
         let a = NSAlert(), field = NSSecureTextField(frame: NSRect(x: 0, y: 28, width: 260, height: 24)), known = Networks.known(ap.name)
-        let box = NSButton(checkboxWithTitle: "Retenir dans le trousseau", target: nil, action: nil), form = NSView(frame: NSRect(x: 0, y: 0, width: 260, height: 54))
+        let box = NSButton(checkboxWithTitle: tr("Retenir dans le trousseau", "Remember in my keychain"), target: nil, action: nil), form = NSView(frame: NSRect(x: 0, y: 0, width: 260, height: 54))
         box.frame = NSRect(x: 0, y: 0, width: 260, height: 20)
         box.state = .on
         form.addSubview(field); form.addSubview(box)
-        a.messageText = failed ? "Connexion impossible à « \(ap.name) »" : "Mot de passe de « \(ap.name) »"
-        a.informativeText = (failed ? "Vérifie le mot de passe. " : "") + "Point d'accès \(ap.band), canal \(ap.channel)."
-            + (known ? " Ton Mac connaît déjà ce réseau : « Mot de passe du Mac » reprend celui qu'il a enregistré, avec l'accord d'un administrateur, une seule fois." : "")
+        a.messageText = failed ? tr("Connexion impossible à « \(ap.name) »", "Could not connect to “\(ap.name)”") : tr("Mot de passe de « \(ap.name) »", "Password for “\(ap.name)”")
+        a.informativeText = (failed ? tr("Vérifie le mot de passe. ", "Check the password. ") : "") + tr("Point d'accès \(ap.band), canal \(ap.channel).", "Access point \(ap.band), channel \(ap.channel).")
+            + (known ? tr(" Ton Mac connaît déjà ce réseau : « Mot de passe du Mac » reprend celui qu'il a enregistré, avec l'accord d'un administrateur, une seule fois.", " Your Mac already knows this network: “Use Mac’s Password” takes the saved one, with an administrator’s approval, only once.") : "")
         a.accessoryView = form
-        a.addButton(withTitle: "Se connecter")
-        a.addButton(withTitle: "Annuler")
-        if known { a.addButton(withTitle: "Mot de passe du Mac") }
+        a.addButton(withTitle: tr("Se connecter", "Connect"))
+        a.addButton(withTitle: tr("Annuler", "Cancel"))
+        if known { a.addButton(withTitle: tr("Mot de passe du Mac", "Use Mac’s Password")) }
         a.window.initialFirstResponder = field
         NSApp.activate(ignoringOtherApps: true)
         let answer = a.runModal(), keep = box.state == .on
@@ -255,7 +265,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
             let img = Ember.pill(Ember.statusImage(m, history: history[m] ?? [], value: value, minWidth: room, split: split, parts: parts, count: config.columns, density: config.density, link: link, icon: config.icon(s, m)),
                                  config.background.flatMap(Ember.color(hex:)))
             images.append(img)
-            tips.append("\(m.title) : \(value.replacingOccurrences(of: "\n", with: "  "))" + (readings[m]?.link.map { " · liaison " + $0.quality.title.lowercased() } ?? ""))
+            tips.append(m.title + tr(" : ", ": ") + value.replacingOccurrences(of: "\n", with: "  ") + (readings[m]?.link.map { tr(" · liaison ", " · link ") + $0.quality.title.lowercased() } ?? ""))
             // macOS centre l'image : la place en plus se répartit de chaque côté.
             items[s]?.length = config.gap > Config.systemGap ? img.size.width + CGFloat(config.gap) : NSStatusItem.variableLength
             items[s]?.button?.image = img
@@ -358,20 +368,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
         tick()
     }
 
+    /// Reconstruit la fenêtre de réglages dans la nouvelle langue, au même endroit.
+    private func translateSettings() {
+        guard let old = settings else { return tick() }
+        let open = old.window.isVisible, place = old.window.frame.origin
+        old.onClose = nil
+        settings = nil
+        if open {
+            openSettings()
+            settings?.window.setFrameOrigin(place)
+        }
+        old.window.close()
+        if !open { tick() }
+    }
+
     private func buildMenu() -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
-        let set = NSMenuItem(title: "Réglages…", action: #selector(openSettings), keyEquivalent: ",")
+        let set = NSMenuItem(title: tr("Réglages…", "Settings…"), action: #selector(openSettings), keyEquivalent: ",")
         set.target = self
         menu.addItem(set)
-        menu.addItem(NSMenuItem(title: "Quitter Braise", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+        menu.addItem(NSMenuItem(title: tr("Quitter Braise", "Quit Braise"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         return menu
     }
     /// Menu invisible (app sans Dock), pour ⌘W et ⌘Q dans la fenêtre de réglages.
     private func shortcuts() -> NSMenu {
         let main = NSMenu(), sub = NSMenu(), i = NSMenuItem()
-        sub.addItem(withTitle: "Fermer", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
-        sub.addItem(withTitle: "Quitter Braise", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        sub.addItem(withTitle: tr("Fermer", "Close"), action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        sub.addItem(withTitle: tr("Quitter Braise", "Quit Braise"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         i.submenu = sub
         main.addItem(i)
         return main
@@ -751,7 +775,44 @@ extension AppDelegate {
             check("retour aux réglages par défaut", Set(self.items.keys) == [.auto] && self.config.background == nil)
             self.settings!.window.close()
         }
-        then(1) { check("réglages refermés", !self.settingsOpen); exit(ok ? 0 : 1) }
+        // Textes de la fenêtre de réglages : libellés, listes, info-bulles et accessibilité.
+        func texts(_ v: NSView) -> [String] {
+            var t = [v.toolTip, v.accessibilityLabel()].compactMap { $0 }
+            if let f = v as? NSTextField { t.append(f.stringValue) }
+            if let p = v as? NSPopUpButton { t += p.itemTitles } else if let b = v as? NSButton { t.append(b.title) }
+            return t + v.subviews.flatMap(texts)
+        }
+        let french = CharacterSet(charactersIn: "éèêàâçôûùîœÉÈÀÇ«»")
+        func foreign(_ t: [String]) -> [String] { t.filter { $0.rangeOfCharacter(from: french) != nil && $0 != "Français" } }
+        var before: Set<String> = []
+        then(1) {
+            check("réglages refermés", !self.settingsOpen)
+            self.openSettings()
+            before = Set(texts(self.settings!.window.contentView!))
+            self.settings!.chooseLanguage(.en)
+        }
+        then(2.5) {
+            let now = Set(texts(self.settings!.window.contentView!)), left = foreign(Array(now))
+            check("réglages en anglais, sans relancer", self.settingsOpen && self.settings!.window.title == "Braise Settings" && self.config.language == .en)
+            check("aucun texte français restant \(left)", left.isEmpty && now.count > 80)
+            print("       identiques dans les deux langues :", before.intersection(now).filter { $0.rangeOfCharacter(from: .letters) != nil }.sorted().joined(separator: " | "))
+            check("menu en anglais", self.buildMenu().items.map(\.title) == ["Settings…", "Quit Braise"])
+            check("nombres anglais", formatValue(.net, 1.8e6) == "1.8 MB/s" && percent(0.5) == "50%" && formatValue(.power, 4.5) == "4.5 W" && formatValue(.fan, 1200) == "1200 rpm")
+            let all = self.readings.flatMap { [$0.value.display($0.key)] + $0.value.details.flatMap { [$0.name, $0.value] } }
+            check("mesures en anglais \(foreign(all))", foreign(all).isEmpty && !all.contains { $0.contains(" Mo") || $0.contains(" Go") || $0.contains(" %") })
+            for (m, r) in self.readings.sorted(by: { $0.key.rawValue < $1.key.rawValue }) { print("        ", m.title, "·", r.details.map(\.name).joined(separator: " | ")) }
+            shoot(self.settings!.window.contentView!, "english-settings")
+            self.items[.auto]?.button?.performClick(nil)
+        }
+        for m in [Metric.wifi, .disk, .cpu] {
+            then(0.8) { self.panel.press(m) }
+            then(m.hasApps ? 2.5 : 0.8) { shoot(self.panel.view, "english-\(m.rawValue)") }
+        }
+        then(0.5) {
+            self.config.language = .fr
+            check("retour au français", percent(0.5) == "50 %" && self.buildMenu().items.first?.title == "Réglages…")
+            exit(ok ? 0 : 1)
+        }
         // Chaque étape n'est programmée qu'après la précédente : macOS décale les échéances lointaines (~10 %).
         func next(_ i: Int) {
             guard i < steps.count else { return }
@@ -804,7 +865,7 @@ if args.count == 3, args[1] == "--iconset" {
 } else {
     let testing = args.count > 1 && args[1] == "--selftest", suite = "local.braise.selftest"
     let store = testing ? UserDefaults(suiteName: suite)! : .standard
-    if testing { store.removePersistentDomain(forName: suite); setbuf(stdout, nil) }
+    if testing { store.removePersistentDomain(forName: suite); store.set("fr", forKey: "language"); setbuf(stdout, nil) }
     let delegate = AppDelegate(store: store)
     app.delegate = delegate
     app.setActivationPolicy(.accessory)

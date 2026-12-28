@@ -8,6 +8,10 @@ enum Ember {
         ("Forêt", ["B8D94AFF", "4DB85CFF", "1FA08CFF"]),
         ("Aurore", ["F58AB8FF", "B65CE0FF", "8A5CF0FF"]),
         ("Cerise", ["F9A8A8FF", "EF5B7BFF", "B81D5BFF"])]
+    private static let english = ["Braise": "Ember", "Océan": "Ocean", "Forêt": "Forest", "Aurore": "Aurora", "Cerise": "Cherry",
+                                  "Prune": "Plum", "Nuit": "Night", "Ardoise": "Slate", "Sable": "Sand", "Blanc": "White"]
+    /// Nom affiché d'un thème ou d'un fond ; le nom français sert de clé dans les réglages.
+    static func title(_ name: String) -> String { tr(name, english[name] ?? name) }
     static let ember = themes[0].hex.compactMap(color(hex:))
     /// Couleurs des graphes ; l'interface (cases, curseur) garde celles de Braise.
     static var palette = ember

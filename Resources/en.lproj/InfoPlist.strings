@@ -1,0 +1,2 @@
+NSLocationUsageDescription = "macOS only shows Wi-Fi network names to apps allowed to use Location Services. Braise does not read your location.";
+NSLocationWhenInUseUsageDescription = "macOS only shows Wi-Fi network names to apps allowed to use Location Services. Braise does not read your location.";

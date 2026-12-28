@@ -73,7 +73,7 @@ final class DetailView: NSView {
         switch metric {
         case .ram: return formatBytes(a.value)
         case .net, .band, .io: return formatValue(metric, a.value)
-        default: return decimal(a.value * 100) + " %"
+        default: return decimal(a.value * 100) + tr(" %", "%")
         }
     }
     private func updateAccessibility() {
@@ -84,7 +84,7 @@ final class DetailView: NSView {
     }
     private func pair(_ d: Detail, in r: NSRect) {
         // Mêmes couleurs que la tuile pour les deux débits.
-        let tint = metric != .band ? NSColor.labelColor : d.name == "Réception" ? Ember.down : d.name == "Envoi" ? Ember.up : .labelColor
+        let tint = metric != .band ? NSColor.labelColor : d.name == tr("Réception", "Download") ? Ember.down : d.name == tr("Envoi", "Upload") ? Ember.up : .labelColor
         let v = styled(d.value, 11.5, .medium, tint), vw = min(ceil(v.size().width), r.width * 0.7)
         v.draw(in: NSRect(x: r.maxX - vw, y: r.minY, width: vw + 1, height: 16))
         styled(d.name, 11.5, .regular, .secondaryLabelColor)
@@ -93,9 +93,9 @@ final class DetailView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         let half = (bounds.width - 20) / 2
         if metric == .disk {
-            let used = details.first { $0.name == "Utilisé" }, free = details.first { $0.name == "Libre" }
+            let used = details.first, free = details.dropFirst().first
             Ember.gauge(level, in: NSRect(x: 2, y: bounds.height - 46, width: bounds.width - 4, height: 30),
-                        [("\(used?.value ?? "–") utilisés", .left), ("\(free?.value ?? "–") libres", .right)], size: 12.5)
+                        [((used?.value ?? "–") + tr(" utilisés", " used"), .left), ((free?.value ?? "–") + tr(" libres", " free"), .right)], size: 12.5)
             return
         }
         guard metric.hasApps || metric == .wifi else {   // seule la fiche détaillée : une colonne, plus aérée
@@ -108,10 +108,10 @@ final class DetailView: NSView {
             pair(d, in: NSRect(x: 2 + CGFloat(i % 2) * (half + 18), y: bounds.height - 18 - CGFloat(i / 2) * 20, width: half - 2, height: 16))
         }
         let top = bounds.height - 88
-        styled(metric == .wifi ? "Points d'accès à portée" : "Applis les plus gourmandes", 11, .semibold, .secondaryLabelColor).draw(at: NSPoint(x: 2, y: top + 6))
+        styled(metric == .wifi ? tr("Points d'accès à portée", "Access points in range") : tr("Applis les plus gourmandes", "Top apps"), 11, .semibold, .secondaryLabelColor).draw(at: NSPoint(x: 2, y: top + 6))
         if metric == .wifi { return }   // la liste est une vue à part
         guard let apps, !apps.isEmpty else {
-            styled(apps == nil ? "Mesure en cours…" : "Aucune activité notable", 12, .regular, .secondaryLabelColor)
+            styled(apps == nil ? tr("Mesure en cours…", "Measuring…") : tr("Aucune activité notable", "No notable activity"), 12, .regular, .secondaryLabelColor)
                 .draw(at: NSPoint(x: 2, y: top - 22))
             return
         }
@@ -145,10 +145,9 @@ final class PanelController: NSViewController {
     override func loadView() {
         view = NSView(frame: NSRect(origin: .zero, size: size))
         heading.font = .systemFont(ofSize: 13, weight: .semibold)
-        gear.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: "Réglages")
+        gear.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: nil)
         gear.isBordered = false
         gear.contentTintColor = .secondaryLabelColor
-        gear.toolTip = "Réglages"
         gear.target = self
         gear.action = #selector(openSettings)
         [heading, gear, detail, points].forEach(view.addSubview)
@@ -160,6 +159,8 @@ final class PanelController: NSViewController {
     func layout(_ metrics: [Metric]) {
         _ = view
         tiles.forEach { $0.removeFromSuperview() }
+        gear.toolTip = tr("Réglages", "Settings")
+        gear.setAccessibilityLabel(gear.toolTip)
         let pad: CGFloat = 14, gap: CGFloat = 10, w: CGFloat = 141
         let cols = metrics.count > 4 ? 3 : 2, h: CGFloat = metrics.count > 4 ? 82 : 92
         let rows = CGFloat((metrics.count + cols - 1) / cols)

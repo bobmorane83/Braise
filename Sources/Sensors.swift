@@ -54,17 +54,17 @@ final class Sensors {
         if chip.isEmpty { chip = ["TC0P", "TC0D", "TC0E", "TC0F"].compactMap(read).filter { $0 > 5 && $0 < 130 } }
         guard let hot = chip.max() else { return nil }
         let mean = { (a: [Double]) in a.reduce(0, +) / Double(a.count) }
-        var d: [Detail] = [("Puce, point chaud", decimal(hot) + " °C"), ("Puce, moyenne", decimal(mean(chip)) + " °C")]
-        if !ssd.isEmpty { d.append(("Stockage", decimal(mean(ssd)) + " °C")) }
-        if !batt.isEmpty { d.append(("Batterie", decimal(mean(batt)) + " °C")) }
+        var d: [Detail] = [(tr("Puce, point chaud", "Chip, hottest"), decimal(hot) + " °C"), (tr("Puce, moyenne", "Chip, average"), decimal(mean(chip)) + " °C")]
+        if !ssd.isEmpty { d.append((tr("Stockage", "Storage"), decimal(mean(ssd)) + " °C")) }
+        if !batt.isEmpty { d.append((tr("Batterie", "Battery"), decimal(mean(batt)) + " °C")) }
         let state: String
         switch ProcessInfo.processInfo.thermalState {
-        case .nominal: state = "Normale"
-        case .fair: state = "Légère"
-        case .serious: state = "Élevée"
-        default: state = "Critique"
+        case .nominal: state = tr("Normale", "Normal")
+        case .fair: state = tr("Légère", "Light")
+        case .serious: state = tr("Élevée", "High")
+        default: state = tr("Critique", "Critical")
         }
-        d.append(("Pression thermique", state))
+        d.append((tr("Pression thermique", "Thermal pressure"), state))
         return Reading(level: min(1, max(0, (hot - 30) / 70)), raw: hot, details: d)
     }
 
@@ -74,7 +74,7 @@ final class Sensors {
         for i in 0..<Int(n) {
             guard let v = read("F\(i)Ac") else { continue }
             speed = max(speed, v)
-            d.append(("Ventilateur \(i + 1)", formatValue(.fan, v)))
+            d.append((tr("Ventilateur \(i + 1)", "Fan \(i + 1)"), formatValue(.fan, v)))
             if let top = read("F\(i)Mx"), top > 0 {
                 level = max(level, v / top)
                 d.append(("Maximum \(i + 1)", formatValue(.fan, top)))
@@ -85,8 +85,8 @@ final class Sensors {
 
     func power() -> Reading? {
         guard let w = read("PSTR"), w > 0, w < 2000 else { return nil }
-        var d: [Detail] = [("Mac entier", decimal(w) + " W")]
-        if let a = read("PDTR"), a > 0.1 { d.append(("Fournie par le secteur", decimal(a) + " W")) }
+        var d: [Detail] = [(tr("Mac entier", "Whole Mac"), decimal(w) + " W")]
+        if let a = read("PDTR"), a > 0.1 { d.append((tr("Fournie par le secteur", "From the mains"), decimal(a) + " W")) }
         return Reading(level: min(1, w / 60), raw: w, details: d)
     }
 

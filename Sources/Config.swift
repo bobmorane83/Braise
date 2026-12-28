@@ -6,7 +6,7 @@ enum Slot: Hashable {
     static let all: [Slot] = [.auto] + Metric.allCases.map { .metric($0) }
     var key: String { if case .metric(let m) = self { return m.rawValue } else { return "auto" } }
     var metric: Metric? { if case .metric(let m) = self { return m } else { return nil } }
-    var title: String { metric?.title ?? "Automatique" }
+    var title: String { metric?.title ?? tr("Automatique", "Automatic") }
     init?(key: String) {
         if key == "auto" { self = .auto } else if let m = Metric(rawValue: key) { self = .metric(m) } else { return nil }
     }
@@ -27,7 +27,7 @@ struct Parts: OptionSet {
 /// Finesse des colonnes : à largeur égale, un graphe plus dense montre un historique plus long.
 enum Density: Int, CaseIterable {
     case normal, high, max
-    var title: String { ["Normale", "Élevée", "Maximale"][rawValue] }
+    var title: String { [tr("Normale", "Normal"), tr("Élevée", "High"), tr("Maximale", "Maximum")][rawValue] }
     var bar: CGFloat { [3, 2, 1][rawValue] }
     var gap: CGFloat { [2, 1, 1][rawValue] }
     func count(in width: CGFloat) -> Int { Swift.max(1, Int((width + gap) / (bar + gap))) }
@@ -91,6 +91,10 @@ final class Config {
     var palette: String? {
         get { store.string(forKey: "palette") }
         set { set(newValue, "palette") }
+    }
+    var language: Language {
+        get { Language.saved(in: store) }
+        set { set(newValue.rawValue, "language") }
     }
     var link: LinkMode {
         get { store.string(forKey: "link").flatMap(LinkMode.init) ?? .off }

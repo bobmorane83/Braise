@@ -7,18 +7,18 @@ enum Metric: String, CaseIterable {
 
     var title: String {
         switch self {
-        case .cpu: return "Processeur"
-        case .gpu: return "Graphismes"
-        case .ram: return "Mémoire"
-        case .net: return "Réseau"
-        case .band: return "Bande passante"
+        case .cpu: return tr("Processeur", "Processor")
+        case .gpu: return tr("Graphismes", "Graphics")
+        case .ram: return tr("Mémoire", "Memory")
+        case .net: return tr("Réseau", "Network")
+        case .band: return tr("Bande passante", "Bandwidth")
         case .wifi: return "Wi-Fi"
-        case .disk: return "Stockage"
-        case .io: return "Lecture/écriture"
-        case .battery: return "Batterie"
-        case .temp: return "Température"
-        case .fan: return "Ventilateurs"
-        case .power: return "Consommation"
+        case .disk: return tr("Stockage", "Storage")
+        case .io: return tr("Lecture/écriture", "Read/write")
+        case .battery: return tr("Batterie", "Battery")
+        case .temp: return tr("Température", "Temperature")
+        case .fan: return tr("Ventilateurs", "Fans")
+        case .power: return tr("Consommation", "Power")
         }
     }
     var short: String {
@@ -30,39 +30,39 @@ enum Metric: String, CaseIterable {
         case .band: return "NET"
         case .wifi: return "WI-FI"
         case .disk: return "SSD"
-        case .io: return "E/S"
+        case .io: return tr("E/S", "I/O")
         case .battery: return "BAT"
         case .temp: return "TEMP"
-        case .fan: return "VENT"
+        case .fan: return tr("VENT", "FAN")
         case .power: return "WATT"
         }
     }
     /// Valeur la plus large possible : sert à réserver une place fixe dans la barre.
     var widest: String {
         switch self {
-        case .net, .io: return "999 Mo/s"
-        case .band: return "↓ 999 Mo/s\n↑ 999 Mo/s"
+        case .net, .io: return tr("999 Mo/s", "999 MB/s")
+        case .band: return tr("↓ 999 Mo/s\n↑ 999 Mo/s", "↓ 999 MB/s\n↑ 999 MB/s")
         case .temp: return "100 °C"
-        case .fan: return "9999 tr/min"
-        case .power: return "199,9 W"
-        default: return "100 %"
+        case .fan: return tr("9999 tr/min", "9999 rpm")
+        case .power: return tr("199,9 W", "199.9 W")
+        default: return tr("100 %", "100%")
         }
     }
     /// Icônes proposées à la place du libellé (symboles de macOS) ; la première sert au mode Automatique.
     var icons: [(symbol: String, name: String)] {
         switch self {
-        case .cpu: return [("cpu", "Puce"), ("speedometer", "Compteur"), ("waveform.path.ecg", "Pouls")]
-        case .gpu: return [("display", "Écran"), ("cube", "Cube"), ("paintbrush", "Pinceau")]
-        case .ram: return [("memorychip", "Barrette"), ("square.stack.3d.up", "Couches"), ("brain", "Cerveau")]
-        case .net: return [("network", "Réseau"), ("globe", "Globe"), ("antenna.radiowaves.left.and.right", "Antenne")]
-        case .band: return [("arrow.up.arrow.down", "Flèches"), ("network", "Réseau"), ("speedometer", "Compteur")]
-        case .wifi: return [("wifi", "Ondes")]   // dessinée par Braise : les arcs suivent la réception
-        case .disk: return [("internaldrive", "Disque"), ("externaldrive", "Boîtier"), ("cylinder", "Cylindre")]
-        case .io: return [("arrow.left.arrow.right", "Échange"), ("square.and.pencil", "Crayon"), ("doc.on.doc", "Documents")]
-        case .battery: return [("battery.100", "Pile"), ("powerplug", "Prise"), ("heart", "Cœur")]
-        case .temp: return [("thermometer", "Thermomètre"), ("flame", "Flamme"), ("sun.max", "Soleil")]
-        case .fan: return [("fanblades", "Hélice"), ("wind", "Vent"), ("tornado", "Tornade")]
-        case .power: return [("bolt", "Éclair"), ("powerplug", "Prise"), ("leaf", "Feuille")]
+        case .cpu: return [("cpu", tr("Puce", "Chip")), ("speedometer", tr("Compteur", "Gauge")), ("waveform.path.ecg", tr("Pouls", "Pulse"))]
+        case .gpu: return [("display", tr("Écran", "Display")), ("cube", "Cube"), ("paintbrush", tr("Pinceau", "Brush"))]
+        case .ram: return [("memorychip", tr("Barrette", "Module")), ("square.stack.3d.up", tr("Couches", "Layers")), ("brain", tr("Cerveau", "Brain"))]
+        case .net: return [("network", tr("Réseau", "Network")), ("globe", "Globe"), ("antenna.radiowaves.left.and.right", tr("Antenne", "Antenna"))]
+        case .band: return [("arrow.up.arrow.down", tr("Flèches", "Arrows")), ("network", tr("Réseau", "Network")), ("speedometer", tr("Compteur", "Gauge"))]
+        case .wifi: return [("wifi", tr("Ondes", "Waves"))]   // dessinée par Braise : les arcs suivent la réception
+        case .disk: return [("internaldrive", tr("Disque", "Disk")), ("externaldrive", tr("Boîtier", "Enclosure")), ("cylinder", tr("Cylindre", "Cylinder"))]
+        case .io: return [("arrow.left.arrow.right", tr("Échange", "Exchange")), ("square.and.pencil", tr("Crayon", "Pencil")), ("doc.on.doc", "Documents")]
+        case .battery: return [("battery.100", tr("Pile", "Battery")), ("powerplug", tr("Prise", "Plug")), ("heart", tr("Cœur", "Heart"))]
+        case .temp: return [("thermometer", tr("Thermomètre", "Thermometer")), ("flame", tr("Flamme", "Flame")), ("sun.max", tr("Soleil", "Sun"))]
+        case .fan: return [("fanblades", tr("Hélice", "Fan")), ("wind", tr("Vent", "Wind")), ("tornado", tr("Tornade", "Tornado"))]
+        case .power: return [("bolt", tr("Éclair", "Bolt")), ("powerplug", tr("Prise", "Plug")), ("leaf", tr("Feuille", "Leaf"))]
         }
     }
     /// macOS permet d'attribuer cette mesure à des applis.
@@ -90,12 +90,12 @@ struct Reading {
 }
 
 func decimal(_ v: Double, _ digits: Int = 1) -> String {
-    String(format: "%.\(digits)f", v).replacingOccurrences(of: ".", with: ",")
+    String(format: "%.\(digits)f", v).replacingOccurrences(of: ".", with: tr(",", "."))
 }
-func percent(_ v: Double) -> String { decimal(v * 100, 0) + " %" }
+func percent(_ v: Double) -> String { decimal(v * 100, 0) + tr(" %", "%") }
 
 func formatBytes(_ b: Double) -> String {
-    let units = ["o", "Ko", "Mo", "Go", "To"]
+    let units = Language.current == .en ? ["B", "KB", "MB", "GB", "TB"] : ["o", "Ko", "Mo", "Go", "To"]
     var v = max(0, b), i = 0
     while v >= 999.5 && i < units.count - 1 { v /= 1000; i += 1 }
     return decimal(v, v < 9.95 && i > 1 ? 1 : 0) + " " + units[i]
@@ -105,7 +105,7 @@ func formatValue(_ m: Metric, _ raw: Double) -> String {
     switch m {
     case .net, .band, .io: return formatBytes(raw) + "/s"
     case .temp: return decimal(raw, 0) + " °C"
-    case .fan: return decimal(raw, 0) + " tr/min"
+    case .fan: return decimal(raw, 0) + tr(" tr/min", " rpm")
     case .power: return decimal(raw) + " W"
     default: return percent(raw)
     }
@@ -113,7 +113,7 @@ func formatValue(_ m: Metric, _ raw: Double) -> String {
 
 func duration(_ seconds: Double) -> String {
     let m = Int(seconds / 60)
-    if m >= 1440 { return "\(m / 1440) j \(m % 1440 / 60) h" }
+    if m >= 1440 { return tr("\(m / 1440) j \(m % 1440 / 60) h", "\(m / 1440) d \(m % 1440 / 60) h") }
     return m >= 60 ? "\(m / 60) h \(String(format: "%02d", m % 60))" : "\(m) min"
 }
 
@@ -207,10 +207,10 @@ final class SystemSampler {
         sysctlbyname("kern.boottime", &boot, &size, nil, 0)
         let v = min(1, u + s)
         return Reading(level: v, raw: v, details: [
-            ("Applis", percent(u)), ("Système", percent(s)),
-            ("Charge 1 min", decimal(load[0], 2)), ("Charge 15 min", decimal(load[2], 2)),
-            ("Cœurs", "\(ProcessInfo.processInfo.activeProcessorCount)"),
-            ("Allumé depuis", duration(Date().timeIntervalSince1970 - Double(boot.tv_sec)))])
+            (tr("Applis", "Apps"), percent(u)), (tr("Système", "System"), percent(s)),
+            (tr("Charge 1 min", "Load, 1 min"), decimal(load[0], 2)), (tr("Charge 15 min", "Load, 15 min"), decimal(load[2], 2)),
+            (tr("Cœurs", "Cores"), "\(ProcessInfo.processInfo.activeProcessorCount)"),
+            (tr("Allumé depuis", "Uptime"), duration(Date().timeIntervalSince1970 - Double(boot.tv_sec)))])
     }
 
     /// Réception : -100 dBm = 0 %, -50 dBm = 100 %. Absente seulement si ce Mac n'a pas de Wi-Fi.
@@ -222,16 +222,16 @@ final class SystemSampler {
         guard let w = CWWiFiClient.shared().interface() else { return nil }
         guard w.powerOn(), w.rssiValue() < 0 else {
             signals = []
-            return Reading(level: 0, raw: 0, details: [("État", w.powerOn() ? "Non connecté" : "Désactivé")], text: "–")
+            return Reading(level: 0, raw: 0, details: [(tr("État", "Status"), w.powerOn() ? tr("Non connecté", "Not connected") : tr("Désactivé", "Off"))], text: "–")
         }
         signals = (signals + [Double(w.rssiValue())]).suffix(3)   // lissé : les arcs ne clignotent pas
         let mean = signals.reduce(0, +) / Double(signals.count), v = Self.reception(mean)
-        var d: [Detail] = [("Réception", Quality.signal(mean).title), ("Signal", decimal(mean, 0) + " dBm")]
-        if w.noiseMeasurement() < 0 { d.append(("Bruit", "\(w.noiseMeasurement()) dBm")) }
-        d.append(("Débit radio", decimal(w.transmitRate(), 0) + " Mbit/s"))
+        var d: [Detail] = [(tr("Réception", "Reception"), Quality.signal(mean).title), ("Signal", decimal(mean, 0) + " dBm")]
+        if w.noiseMeasurement() < 0 { d.append((tr("Bruit", "Noise"), "\(w.noiseMeasurement()) dBm")) }
+        d.append((tr("Débit radio", "Link speed"), decimal(w.transmitRate(), 0) + " Mbit/s"))
         if let c = w.wlanChannel() {
-            let band = [CWChannelBand.band2GHz: " (2,4 GHz)", .band5GHz: " (5 GHz)", .band6GHz: " (6 GHz)"][c.channelBand] ?? ""
-            d.append(("Canal", "\(c.channelNumber)\(band)"))
+            let band = [CWChannelBand.band2GHz: tr(" (2,4 GHz)", " (2.4 GHz)"), .band5GHz: " (5 GHz)", .band6GHz: " (6 GHz)"][c.channelBand] ?? ""
+            d.append((tr("Canal", "Channel"), "\(c.channelNumber)\(band)"))
         }
         return Reading(level: v, raw: v, details: d)
     }
@@ -246,10 +246,10 @@ final class SystemSampler {
         var swap = xsw_usage(), size = MemoryLayout<xsw_usage>.size
         sysctlbyname("vm.swapusage", &swap, &size, nil, 0)
         let v = min(1, (apps + wired + packed) / total)
-        let gib = { (b: Double) in decimal(b / 1_073_741_824) + " Go" }   // la mémoire se compte en base 2
+        let gib = { (b: Double) in decimal(b / 1_073_741_824) + tr(" Go", " GB") }   // la mémoire se compte en base 2
         return Reading(level: v, raw: v, details: [
-            ("Applis", gib(apps)), ("Réservée", gib(wired)), ("Compressée", gib(packed)),
-            ("Échange disque", gib(Double(swap.xsu_used))), ("Utilisée", gib(apps + wired + packed)), ("Totale", gib(total))])
+            (tr("Applis", "Apps"), gib(apps)), (tr("Réservée", "Wired"), gib(wired)), (tr("Compressée", "Compressed"), gib(packed)),
+            (tr("Échange disque", "Swap"), gib(Double(swap.xsu_used))), (tr("Utilisée", "Used"), gib(apps + wired + packed)), (tr("Totale", "Total"), gib(total))])
     }
 
     private func gpu() -> Reading? {
@@ -260,11 +260,11 @@ final class SystemSampler {
             let v = min(1, u.doubleValue / 100)
             if let b = best, b.raw >= v { return }
             var d: [Detail] = []
-            if let name = property(e, "model") as? String { d.append(("Modèle", name)) }
-            if let c = property(e, "gpu-core-count") as? NSNumber { d.append(("Cœurs", c.stringValue)) }
-            if let x = p["Renderer Utilization %"] as? NSNumber { d.append(("Rendu", "\(x) %")) }
-            if let x = p["Tiler Utilization %"] as? NSNumber { d.append(("Géométrie", "\(x) %")) }
-            if let x = p["In use system memory"] as? NSNumber { d.append(("Mémoire", formatBytes(x.doubleValue))) }
+            if let name = property(e, "model") as? String { d.append((tr("Modèle", "Model"), name)) }
+            if let c = property(e, "gpu-core-count") as? NSNumber { d.append((tr("Cœurs", "Cores"), c.stringValue)) }
+            if let x = p["Renderer Utilization %"] as? NSNumber { d.append((tr("Rendu", "Renderer"), tr("\(x) %", "\(x)%"))) }
+            if let x = p["Tiler Utilization %"] as? NSNumber { d.append((tr("Géométrie", "Tiler"), tr("\(x) %", "\(x)%"))) }
+            if let x = p["In use system memory"] as? NSNumber { d.append((tr("Mémoire", "Memory"), formatBytes(x.doubleValue))) }
             best = Reading(level: v, raw: v, details: d)
         }
         return best
@@ -299,8 +299,8 @@ final class SystemSampler {
         }
         let (d, u) = netRate.feed(down, up)
         return Reading(level: logLevel(d + u, top: 1e8), raw: d + u, details: [
-            ("Réception", formatBytes(d) + "/s"), ("Envoi", formatBytes(u) + "/s"),
-            ("Reçu (total)", formatBytes(Double(down))), ("Envoyé (total)", formatBytes(Double(up)))] + addresses(),
+            (tr("Réception", "Download"), formatBytes(d) + "/s"), (tr("Envoi", "Upload"), formatBytes(u) + "/s"),
+            (tr("Reçu (total)", "Received (total)"), formatBytes(Double(down))), (tr("Envoyé (total)", "Sent (total)"), formatBytes(Double(up)))] + addresses(),
             text: "↓ \(formatBytes(d))/s\n↑ \(formatBytes(u))/s",
             split: (logLevel(d, top: 1e8), logLevel(u, top: 1e8)))
     }
@@ -333,7 +333,7 @@ final class SystemSampler {
         }
         let s = space!, used = max(0, s.total - s.free)
         return Reading(level: used / s.total, raw: used / s.total, details: [
-            ("Utilisé", formatBytes(used)), ("Libre", formatBytes(s.free)), ("Capacité", formatBytes(s.total))])   // lus par la barre du panneau
+            (tr("Utilisé", "Used"), formatBytes(used)), (tr("Libre", "Free"), formatBytes(s.free)), (tr("Capacité", "Capacity"), formatBytes(s.total))])   // lus par la barre du panneau
     }
 
     private func io() -> Reading? {
@@ -345,8 +345,8 @@ final class SystemSampler {
         }
         let (r, w) = ioRate.feed(read, written)
         return Reading(level: logLevel(r + w, top: 3e9), raw: r + w, details: [
-            ("Lecture", formatBytes(r) + "/s"), ("Écriture", formatBytes(w) + "/s"),
-            ("Lu (total)", formatBytes(Double(read))), ("Écrit (total)", formatBytes(Double(written)))])
+            (tr("Lecture", "Read"), formatBytes(r) + "/s"), (tr("Écriture", "Write"), formatBytes(w) + "/s"),
+            (tr("Lu (total)", "Read (total)"), formatBytes(Double(read))), (tr("Écrit (total)", "Written (total)"), formatBytes(Double(written)))])
     }
 
     private func battery() -> Reading? {
@@ -358,18 +358,18 @@ final class SystemSampler {
                   let cur = num("CurrentCapacity"), let cap = num("MaxCapacity"), cap > 0 else { return }
             let plugged = property(e, "ExternalConnected") as? Bool ?? false
             let charging = property(e, "IsCharging") as? Bool ?? false
-            var d: [Detail] = [("État", charging ? "En charge" : plugged ? "Sur secteur" : "Sur batterie")]
+            var d: [Detail] = [(tr("État", "Status"), charging ? tr("En charge", "Charging") : plugged ? tr("Sur secteur", "Plugged in") : tr("Sur batterie", "On battery"))]
             if let t = num("TimeRemaining"), t > 0, t < 6000, charging || !plugged {
-                d.append((charging ? "Pleine dans" : "Autonomie", duration(t * 60)))
+                d.append((charging ? tr("Pleine dans", "Full in") : tr("Autonomie", "Time left"), duration(t * 60)))
             }
             if let full = num("NominalChargeCapacity") ?? num("AppleRawMaxCapacity"), let design = num("DesignCapacity"), design > 0 {
-                d.append(("Santé", percent(min(1, full / design))))
+                d.append((tr("Santé", "Health"), percent(min(1, full / design))))
             }
             if let c = num("CycleCount") { d.append(("Cycles", decimal(c, 0))) }
             if let a = (property(e, "Amperage") as? NSNumber)?.int64Value, let v = num("Voltage") {
-                d.append((a >= 0 ? "Charge" : "Décharge", decimal(abs(Double(a)) * v / 1e6) + " W"))
+                d.append((a >= 0 ? tr("Charge", "Charge rate") : tr("Décharge", "Discharge rate"), decimal(abs(Double(a)) * v / 1e6) + " W"))
             }
-            if let t = num("Temperature") { d.append(("Température", decimal(t / 100) + " °C")) }
+            if let t = num("Temperature") { d.append((tr("Température", "Temperature"), decimal(t / 100) + " °C")) }
             out = Reading(level: min(1, cur / cap), raw: min(1, cur / cap), details: d)
         }
         return out

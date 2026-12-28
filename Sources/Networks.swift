@@ -75,7 +75,7 @@ final class Networks: NSObject, CLLocationManagerDelegate {
         let now = ProcessInfo.processInfo.systemUptime
         for n in nets {
             guard let id = n.bssid, let name = n.ssid, !name.isEmpty else { continue }   // réseau masqué : impossible à nommer
-            let band = [CWChannelBand.band2GHz: "2,4 GHz", .band5GHz: "5 GHz", .band6GHz: "6 GHz"][n.wlanChannel?.channelBand ?? .bandUnknown] ?? "–"
+            let band = [CWChannelBand.band2GHz: tr("2,4 GHz", "2.4 GHz"), .band5GHz: "5 GHz", .band6GHz: "6 GHz"][n.wlanChannel?.channelBand ?? .bandUnknown] ?? "–"
             found[id] = (AccessPoint(id: id, name: name, level: SystemSampler.reception(Double(n.rssiValue)), band: band,
                                      channel: n.wlanChannel?.channelNumber ?? 0, secured: !n.supportsSecurity(.none), current: false), n, now)
         }
@@ -142,7 +142,7 @@ final class Networks: NSObject, CLLocationManagerDelegate {
 
 /// Une ligne de la liste : réception, nom, bande et canal.
 final class AccessPointRow: NSView {
-    var ap: AccessPoint { didSet { if ap != oldValue { refresh() } } }
+    var ap: AccessPoint { didSet { refresh() } }
     var twin = false { didSet { needsDisplay = true } }   // un autre point d'accès porte le même nom
     var joining = false { didSet { needsDisplay = true } }
     var onPick: ((AccessPoint) -> Void)?
@@ -158,8 +158,8 @@ final class AccessPointRow: NSView {
     required init?(coder: NSCoder) { fatalError() }
     private func refresh() {
         needsDisplay = true
-        toolTip = "Point d'accès \(ap.id)"
-        setAccessibilityLabel("\(ap.name), \(ap.band), canal \(ap.channel), réception \(percent(ap.level))\(ap.current ? ", connecté" : "")")
+        toolTip = tr("Point d'accès \(ap.id)", "Access point \(ap.id)")
+        setAccessibilityLabel("\(ap.name), \(ap.band), " + tr("canal", "channel") + " \(ap.channel), " + tr("réception", "signal") + " \(percent(ap.level))" + (ap.current ? tr(", connecté", ", connected") : ""))
     }
     override func updateTrackingAreas() {
         trackingAreas.forEach(removeTrackingArea)
@@ -178,7 +178,7 @@ final class AccessPointRow: NSView {
             NSBezierPath(roundedRect: bounds.insetBy(dx: 0, dy: 1), xRadius: 6, yRadius: 6).fill()
         }
         Ember.waves(ap.level, in: NSRect(x: 7, y: 7, width: 15, height: 11), color: ap.current ? Ember.ink(0.4) : .labelColor)
-        let side = joining ? "Connexion…" : (ap.current ? "Connecté · " : "") + "\(ap.band) · canal \(ap.channel)"
+        let side = joining ? tr("Connexion…", "Connecting…") : (ap.current ? tr("Connecté · ", "Connected · ") : "") + tr("\(ap.band) · canal \(ap.channel)", "\(ap.band) · channel \(ap.channel)")
         let right = styled(side, 10.5, .regular, .secondaryLabelColor), rw = ceil(right.size().width)
         right.draw(at: NSPoint(x: bounds.width - 8 - rw, y: 6))
         let name = NSMutableAttributedString(attributedString: styled(ap.name, 12, ap.current ? .semibold : .regular))
@@ -221,12 +221,12 @@ final class AccessPointList: NSView {
         button.frame = NSRect(x: -4, y: bounds.height - 90, width: 190, height: 30)
         let ok = access == .granted
         button.isHidden = ok
-        button.title = access == .unasked ? "Autoriser…" : "Ouvrir les réglages…"
+        button.title = access == .unasked ? tr("Autoriser…", "Allow…") : tr("Ouvrir les réglages…", "Open Settings…")
         note.isHidden = ok && !list.isEmpty
-        note.stringValue = access == .off ? "La localisation est désactivée sur ce Mac. Active-la dans les réglages, puis reviens ici pour autoriser Braise à lire le nom des réseaux."
-            : access == .refused ? "Active Braise dans la liste de la localisation pour voir le nom des réseaux. Braise ne lit pas ta position."
-            : !ok ? "macOS réserve le nom des réseaux aux apps autorisées à la localisation. Braise ne lit pas ta position."
-            : searched ? "Aucun réseau à portée." : "Recherche en cours…"
+        note.stringValue = access == .off ? tr("La localisation est désactivée sur ce Mac. Active-la dans les réglages, puis reviens ici pour autoriser Braise à lire le nom des réseaux.", "Location Services are off on this Mac. Turn them on in Settings, then come back here to let Braise read network names.")
+            : access == .refused ? tr("Active Braise dans la liste de la localisation pour voir le nom des réseaux. Braise ne lit pas ta position.", "Turn on Braise in the Location Services list to see network names. Braise does not read your location.")
+            : !ok ? tr("macOS réserve le nom des réseaux aux apps autorisées à la localisation. Braise ne lit pas ta position.", "macOS only shows network names to apps allowed to use Location Services. Braise does not read your location.")
+            : searched ? tr("Aucun réseau à portée.", "No network in range.") : tr("Recherche en cours…", "Searching…")
         scroll.isHidden = !ok
         // Sous le pointeur, l'ordre ne change pas : on ne clique pas sur une ligne qui vient de bouger.
         let inside = hovering ?? (window.map { bounds.contains(convert($0.mouseLocationOutsideOfEventStream, from: nil)) } ?? false)
