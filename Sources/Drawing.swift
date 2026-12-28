@@ -139,6 +139,40 @@ enum Ember {
         }
     }
 
+    /// Une batterie, remplie selon la charge : plus elle est vide, plus la couleur est vive. Éclair si elle se recharge.
+    static func battery(_ v: Double, charging: Bool, _ label: String, in r: NSRect) {
+        let v = min(1, max(0, v)), tint = color(1 - v)
+        let shell = NSRect(x: r.minX, y: r.minY, width: r.width - 6, height: r.height).insetBy(dx: 0.75, dy: 0.75)
+        let outline = NSBezierPath(roundedRect: shell, xRadius: 8, yRadius: 8)
+        outline.lineWidth = 1.5
+        NSColor.labelColor.withAlphaComponent(0.45).set()
+        outline.stroke()
+        NSBezierPath(roundedRect: NSRect(x: r.maxX - 4, y: r.midY - 5, width: 3.5, height: 10), xRadius: 1.75, yRadius: 1.75).fill()
+        let room = shell.insetBy(dx: 2.75, dy: 2.75), inside = NSBezierPath(roundedRect: room, xRadius: 5.5, yRadius: 5.5)
+        // Coupé net à droite : la limite indique la charge exacte.
+        let level = NSRect(x: room.minX, y: room.minY, width: room.width * CGFloat(v), height: room.height)
+        let text = NSMutableAttributedString(attributedString: styled(label, 13, .semibold))
+        let bolt = charging ? NSImage(systemSymbolName: "bolt.fill", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 11, weight: .semibold)) : nil
+        let boltW = bolt.map { $0.size.width + 4 } ?? 0, size = text.size(), x = room.midX - (size.width + boltW) / 2
+        func write(_ c: NSColor) {
+            if let b = bolt?.withSymbolConfiguration(.init(pointSize: 11, weight: .semibold).applying(.init(paletteColors: [c]))) {
+                b.draw(in: NSRect(x: x, y: room.midY - b.size.height / 2, width: b.size.width, height: b.size.height))
+            }
+            text.addAttribute(.foregroundColor, value: c, range: NSRange(location: 0, length: text.length))
+            text.draw(at: NSPoint(x: x + boltW, y: room.midY - size.height / 2))
+        }
+        let rest = NSRect(x: level.maxX, y: room.minY, width: room.maxX - level.maxX, height: room.height)
+        for (part, filled) in [(level, true), (rest, false)] {
+            NSGraphicsContext.saveGraphicsState()
+            inside.addClip()
+            NSBezierPath(rect: part).addClip()
+            if filled { tint.setFill(); part.fill() }
+            write(!filled ? .labelColor : contrast(.black, tint) >= contrast(.white, tint) ? .black : .white)
+            NSGraphicsContext.restoreGraphicsState()
+        }
+    }
+
     /// Colonnes arrondies, la plus récente à droite.
     static func columns(_ values: [Double], count: Int, in r: NSRect, gap: CGFloat = 2, inverted: Bool = false) {
         let w = (r.width - gap * CGFloat(count - 1)) / CGFloat(count)
@@ -216,7 +250,8 @@ enum Ember {
     /// La largeur ne dépend que des réglages, jamais de la valeur : la barre des menus ne bouge pas.
     /// `minWidth` : place commune à toutes les mesures que le mode Automatique peut montrer.
     static func statusImage(_ m: Metric, history: [Double], value: String, minWidth: CGFloat = 0, split: [Split] = [], parts: Parts = .all, count: Int = 8,
-                            density: Density = .normal, link: Quality? = nil, icon: String? = nil) -> NSImage {
+                            density: Density = .normal, link: Quality? = nil, icon: String? = nil, compact: Bool = false) -> NSImage {
+        let widest = compact ? m.widestCompact : m.widest, value = compact ? Metric.abridged(value) : value
         // `count` fixe la largeur du graphe ; la densité, le nombre réel de colonnes dans cette largeur.
         let bars = density.count(in: CGFloat(count * 5 - 2)), graphW = density.width(bars)
         let big: [NSAttributedString.Key: Any] = [.font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium),
@@ -229,7 +264,7 @@ enum Ember {
                                                       .foregroundColor: NSColor.labelColor]
             let colsW = parts.contains(.columns) ? graphW : 0, side = colsW > 0 ? gap + colsW : 0
             let labelW = top.size.width
-            let textW = max(ceil(max(labelW, (m.widest as NSString).size(withAttributes: low).width)), minWidth - side)
+            let textW = max(ceil(max(labelW, (widest as NSString).size(withAttributes: low).width)), minWidth - side)
             let img = NSImage(size: NSSize(width: textW + side, height: 22), flipped: false) { _ in
                 // Centrés : la place libre se répartit des deux côtés.
                 top.draw(NSPoint(x: (textW - labelW) / 2, y: icon == nil ? 12 : 12.5))
@@ -243,13 +278,13 @@ enum Ember {
             return img
         }
         // Deux lignes (bande passante) : police réduite, chaque ligne alignée à droite.
-        let twoLines = m.widest.contains("\n")
+        let twoLines = widest.contains("\n")
         let lineStyle = twoLines ? [.font: NSFont.monospacedDigitSystemFont(ofSize: 9, weight: .medium),
                                     .foregroundColor: NSColor.labelColor] : big
         let label = badge(m, icon: icon, font: .systemFont(ofSize: 9, weight: .bold), height: 13, level: history.last, ink: inks.first)
         let labelW = parts.contains(.label) ? max(icon == nil ? 20 : 0, ceil(label.size.width)) : 0
         let colsW = parts.contains(.columns) ? graphW : 0
-        let textW = ceil((m.widest as NSString).size(withAttributes: lineStyle).width)
+        let textW = ceil((widest as NSString).size(withAttributes: lineStyle).width)
         let quality = m == .band ? link : nil, dotW: CGFloat = quality == nil ? 0 : 11
         let valueW = parts.contains(.value) ? textW + dotW : 0
         let widths = [labelW, colsW, valueW].filter { $0 > 0 }
@@ -297,18 +332,26 @@ enum Ember {
             .map { String(format: "%02X", Int((min(1, max(0, $0)) * 255).rounded())) }.joined()
     }
 
+    /// Apparence du texte posé sur ce fond ; nil si presque transparent : la barre des menus décide du contraste.
+    static func look(on color: NSColor) -> NSAppearance? {
+        guard let c = color.usingColorSpace(.sRGB), c.alphaComponent >= 0.5 else { return nil }
+        return NSAppearance(named: 0.299 * c.redComponent + 0.587 * c.greenComponent + 0.114 * c.blueComponent > 0.55 ? .aqua : .darkAqua)
+    }
+    /// Trait fin entre deux infos, en mode compact.
+    static func divider(x: CGFloat, midY: CGFloat) {
+        NSColor.labelColor.withAlphaComponent(0.25).setFill()
+        NSRect(x: x - 0.5, y: midY - 6, width: 1, height: 12).fill()
+    }
+
     /// Pose l'icône sur une pastille arrondie ; le texte passe en clair ou en foncé selon la couleur.
     static func pill(_ inner: NSImage, _ color: NSColor?) -> NSImage {
         guard let c = color?.usingColorSpace(.sRGB) else { return inner }
-        let light = 0.299 * c.redComponent + 0.587 * c.greenComponent + 0.114 * c.blueComponent
         let side: CGFloat = 8
         let img = NSImage(size: NSSize(width: inner.size.width + 2 * side, height: 24), flipped: false) { r in
             c.setFill()
             NSBezierPath(roundedRect: r, xRadius: r.height / 2, yRadius: r.height / 2).fill()
             let draw = { inner.draw(in: NSRect(x: side, y: (r.height - inner.size.height) / 2, width: inner.size.width, height: inner.size.height)) }
-            // Fond presque transparent : c'est la barre des menus qui décide du contraste.
-            if c.alphaComponent < 0.5 { draw() }
-            else { NSAppearance(named: light > 0.55 ? .aqua : .darkAqua)!.performAsCurrentDrawingAppearance(draw) }
+            if let look = look(on: c) { look.performAsCurrentDrawingAppearance(draw) } else { draw() }
             return true
         }
         img.isTemplate = false
@@ -316,7 +359,7 @@ enum Ember {
     }
 
     /// Aligne plusieurs icônes en une seule image ; renvoie aussi la zone de chacune.
-    static func row(_ images: [NSImage], gap: CGFloat) -> (image: NSImage, frames: [NSRect]) {
+    static func row(_ images: [NSImage], gap: CGFloat, dividers: Bool = false) -> (image: NSImage, frames: [NSRect]) {
         let height = images.map(\.size.height).max() ?? 18
         var frames: [NSRect] = [], x: CGFloat = 0
         for i in images {
@@ -325,6 +368,7 @@ enum Ember {
         }
         let img = NSImage(size: NSSize(width: max(1, x - gap), height: height), flipped: false) { _ in
             for (i, f) in zip(images, frames) { i.draw(in: f) }
+            if dividers { for f in frames.dropLast() { divider(x: f.maxX + gap / 2, midY: height / 2) } }
             return true
         }
         img.isTemplate = false

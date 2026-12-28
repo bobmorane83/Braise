@@ -39,7 +39,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
     private let popover = NSPopover()
     private let panel = PanelController()
     private var settings: SettingsController?
-    private let system = SystemSampler()
+    private let system: SystemSampler
+    private let traffic: AppTraffic
     private let networks = Networks()
     private let apps = AppSampler()
     private let sysQueue = DispatchQueue(label: "braise.system", qos: .utility)
@@ -56,6 +57,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
 
     init(store: UserDefaults) {
         self.store = store
+        system = SystemSampler(store: store)
+        traffic = AppTraffic(store: store)
         Language.current = Language.saved(in: store).resolved
         super.init()
     }
@@ -76,8 +79,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
         panel.points.onPick = { [weak self] in self?.join($0) }
         networks.onChange = { [weak self] in self?.showNetworks() }
         panel.onSettings = { [weak self] in self?.openSettings() }
+        panel.onReset = { [weak self] in
+            guard let self else { return }
+            self.traffic.reset()
+            self.sysQueue.async { self.system.resetUsage() }
+            self.tick()
+        }
         NSApp.mainMenu = shortcuts()
+        traffic.start()
         apply()
+    }
+    func applicationWillTerminate(_ n: Notification) {
+        sysQueue.sync { system.saveUsage() }
+        traffic.stop()
     }
     /// Relancer l'app ouvre les réglages : utile si macOS masque les icônes.
     func applicationShouldHandleReopen(_ a: NSApplication, hasVisibleWindows: Bool) -> Bool { openSettings(); return false }
@@ -240,11 +254,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
         guard m.hasApps, !appsBusy else { return }
         appsBusy = true
         appQueue.async {
-            let top = self.apps.top(m)
+            var top: [AppUsage]?, since: String?
+            if m == .net {
+                let t = self.traffic.top(), all = self.sysQueue.sync { self.system.usageStart }
+                (top, since) = (t.apps, t.since.timeIntervalSince(all) > 60 ? Usage.format(t.since) : nil)
+            } else { top = self.apps.top(m) }
             DispatchQueue.main.async {
                 self.appsBusy = false
                 guard self.popover.isShown else { return }
-                if m == self.shown { self.panel.show(apps: top) } else { self.refreshApps() }
+                if m == self.shown { self.panel.show(apps: top, since: since) } else { self.refreshApps() }
             }
         }
     }
@@ -252,18 +270,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
     private func render() {
         assign()
         var images: [NSImage] = [], tips: [String] = []
+        let shared = config.compact && config.grouped, backdrop = config.background.flatMap(Ember.color(hex:))   // un seul fond pour tous
         for s in config.bar {
             let m = s.metric ?? auto.current
             let value = readings[m].map { $0.display(m) } ?? "–"
-            let parts = config.parts(s)
+            let parts = config.shownParts(s)
             // Automatique : la place de la plus large des mesures possibles, pour ne pas bouger en changeant de mesure.
             let room = s != .auto ? 0 : AutoPicker.watched.map {
                 Ember.statusImage($0, history: [], value: "", parts: parts, count: config.columns, density: config.density,
-                                  icon: config.icon(s, $0)).size.width }.max() ?? 0
+                                  icon: config.icon(s, $0), compact: config.compact).size.width }.max() ?? 0
             // Le point de liaison garde sa place dès que l'option est active, même avant la première mesure.
             let link = config.link == .off ? nil : readings[m]?.link?.quality ?? .unknown
-            let img = Ember.pill(Ember.statusImage(m, history: history[m] ?? [], value: value, minWidth: room, split: split, parts: parts, count: config.columns, density: config.density, link: link, icon: config.icon(s, m)),
-                                 config.background.flatMap(Ember.color(hex:)))
+            let img = Ember.pill(Ember.statusImage(m, history: history[m] ?? [], value: value, minWidth: room, split: split, parts: parts, count: config.columns, density: config.density, link: link, icon: config.icon(s, m), compact: config.compact),
+                                 shared ? nil : backdrop)
             images.append(img)
             tips.append(m.title + tr(" : ", ": ") + value.replacingOccurrences(of: "\n", with: "  ") + (readings[m]?.link.map { tr(" · liaison ", " · link ") + $0.quality.title.lowercased() } ?? ""))
             // macOS centre l'image : la place en plus se répartit de chaque côté.
@@ -273,9 +292,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
             items[s]?.button?.setAccessibilityLabel("Braise, \(m.title) \(value)")
         }
         if let b = group?.button {
-            let row = Ember.row(images, gap: CGFloat(config.gap))
-            segments = zip(config.bar, row.frames).map { ($0, $1) }
-            b.image = row.image
+            let row = Ember.row(images, gap: CGFloat(config.spacing), dividers: shared)
+            let whole = shared ? Ember.pill(row.image, backdrop) : row.image, edge = (whole.size.width - row.image.size.width) / 2
+            segments = zip(config.bar, row.frames).map { ($0, $1.offsetBy(dx: edge, dy: 0)) }
+            b.image = whole
             b.toolTip = tips.joined(separator: "\n")
             b.setAccessibilityLabel("Braise, " + tips.joined(separator: ", "))
         }
@@ -447,7 +467,7 @@ extension AppDelegate {
                       self.popover.isShown && self.shown == m && self.panel.detailCount > 0 && (!m.hasApps || self.panel.listed != nil))
                 if !self.popover.isShown { print("         panneau fermé") }
                 for d in r.details { print("         \(d.name) : \(d.name.hasPrefix("IP") ? "(masquée)" : d.value)") }
-                if [.cpu, .band, .wifi, .disk].contains(m) { shoot(self.panel.view, "panneau-\(m.rawValue)") }
+                if [.cpu, .net, .band, .wifi, .disk, .battery].contains(m) { shoot(self.panel.view, "panneau-\(m.rawValue)") }
             }
         }
         then(0.5) { self.openSettings() }
@@ -708,6 +728,17 @@ extension AppDelegate {
             self.config.bar = [.metric(.cpu), .metric(.ram), .metric(.band)]
             self.settings!.slide(4)
             let sum = self.config.bar.count - 1
+            let loose = self.group!.button!.image!.size.width
+            self.settings!.toggleCompact()
+            let tightW = self.group!.button!.image!.size.width
+            check("mode compact : \(Int(loose)) → \(Int(tightW)) points", self.config.compact && tightW < loose - 40 && self.segments.count == 3)
+            check("mode compact : zones de clic dans l'ordre", zip(self.segments, self.segments.dropFirst()).allSatisfy { $0.frame.maxX < $1.frame.minX }
+                  && self.segments[0].frame.minX >= 8 && self.segments[2].frame.maxX <= tightW - 8)
+            check("débits abrégés", Metric.abridged("↓ 12 Mo/s\n↑ 676 o/s") == "↓ 12 M\n↑ 676 o" && Metric.abridged("1.8 MB/s") == "1.8 M" && Metric.abridged("38 %") == "38 %")
+            check("largeur constante en compact", Metric.allCases.allSatisfy { m in Set(["–", m.widest, formatValue(m, 1), "123456789 W"].map {
+                Ember.statusImage(m, history: [], value: $0, compact: true).size.width }).count == 1 })
+            shoot(self.settings!.window.contentView!, "reglages-compact")
+            self.settings!.toggleCompact()
             check("séparation 4 : une icône groupée", self.group != nil && self.items.isEmpty && self.segments.count == 3
                   && self.group!.button!.image!.size.width == self.segments.reduce(CGFloat(sum * 4)) { $0 + $1.frame.width })
         }
@@ -804,7 +835,42 @@ extension AppDelegate {
             shoot(self.settings!.window.contentView!, "english-settings")
             self.items[.auto]?.button?.performClick(nil)
         }
-        for m in [Metric.wifi, .disk, .cpu] {
+        then(0.3) {
+            var u = Usage(since: Date(timeIntervalSince1970: 0))
+            u.feed(["en0": [1000, 100]], boot: "a"); u.feed(["en0": [1500, 150], "en5": [50, 5]], boot: "a")
+            check("données : écarts et nouvelle interface", u.down == 1550 && u.up == 155)
+            u.feed(["en0": [1600, 160]], boot: "a"); u.feed(["en0": [1600, 160], "en5": [10, 1]], boot: "a")
+            check("données : interface rebranchée", u.down == 1660 && u.up == 166)
+            u = Usage(u.saved)!
+            u.feed(["en0": [2000, 200]], boot: "b")
+            check("données : enregistrées, puis Mac redémarré", u.down == 3660 && u.up == 366)
+            u.reset(); u.feed(["en0": [2300, 230]], boot: "b")
+            check("données : remise à zéro", u.down == 300 && u.up == 30 && abs(u.since.timeIntervalSinceNow) < 5)
+            var w = Usage(since: Date()); w.feed(["en0": [(1 << 32) - 10, 0]], boot: "a"); w.reset(); w.feed(["en0": [20, 0]], boot: "a")
+            check("données : compteur de 4 Go dépassé", w.down == 30)
+            let t = AppTraffic(store: UserDefaults(suiteName: "local.braise.selftest.traffic")!)
+            let head = ",bytes_in,bytes_out,\n"
+            t.reset()
+            t.test(head + "launchd.1,900,90,\nParti.999999,500,50,\n" + head + "launchd.1,1000,190,\nPar")   // ligne coupée en deux
+            t.test("ti.999999,2500,60,\nNouveau, un.999998,10,5,\n" + head)
+            let top = t.top().apps
+            check("applis : écarts seulement, classés \(top.map { "\($0.name) \(Int($0.split!.down))/\(Int($0.split!.up))" })",
+                  top.map(\.name).prefix(2) == ["Parti", "launchd"] && top.last?.name == "Nouveau, un" && top[0].split! == (2000, 10) && top[1].split! == (100, 100))
+            UserDefaults.standard.removePersistentDomain(forName: "local.braise.selftest.traffic")
+            self.panel.press(.net)
+        }
+        then(2.5) {
+            shoot(self.panel.view, "english-net")
+            let d = self.readings[.net]!.details
+            check("fiche Données : consommation, sans débit", d.prefix(4).map(\.name) == ["Received", "Sent", "Total", "Since"] && !d.contains { $0.value.hasSuffix("/s") } && !self.panel.reset.isHidden)
+            self.panel.reset.performClick(nil)
+        }
+        then(1.5) {
+            let u = Usage(self.store.dictionary(forKey: "usage"))
+            check("bouton de remise à zéro", u.map { $0.down < 50_000_000 && abs($0.since.timeIntervalSinceNow) < 10 } ?? false)
+            shoot(self.panel.view, "english-net-reset")
+        }
+        for m in [Metric.wifi, .battery, .disk, .cpu] {
             then(0.8) { self.panel.press(m) }
             then(m.hasApps ? 2.5 : 0.8) { shoot(self.panel.view, "english-\(m.rawValue)") }
         }

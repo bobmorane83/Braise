@@ -1,0 +1,120 @@
+import Foundation
+
+/// Données consommées par chaque appli depuis la dernière remise à zéro.
+/// `nettop` reste ouvert en continu : un relevé ponctuel ne voit pas les connexions déjà refermées.
+final class AppTraffic {
+    private let store: UserDefaults
+    private let queue = DispatchQueue(label: "braise.traffic", qos: .utility)   // protège tout ce qui suit
+    private var totals: [String: [UInt64]] = [:]   // chemin de l'app → [reçu, envoyé]
+    private var since: Date
+    private var seen: [String: [UInt64]] = [:], owners: [String: String] = [:]   // clé : « nom.pid »
+    private var round = 0, rest = "", savedAt: TimeInterval = 0
+    private var pid: pid_t = 0, reader: DispatchSourceRead?, watcher: DispatchSourceProcess?, stopped = false
+
+    init(store: UserDefaults) {
+        self.store = store
+        let d = store.dictionary(forKey: "usage.apps")
+        since = d?["since"] as? Date ?? Date()
+        totals = (d?["totals"] as? [String: [NSNumber]] ?? [:]).mapValues { $0.map(\.uint64Value) }.filter { $0.value.count == 2 }
+    }
+
+    func start() { queue.async { self.launch() } }
+    /// Par un tube, `nettop` retient ses relevés : il lui faut un terminal. C'est son terminal de contrôle,
+    /// pour que macOS l'arrête (SIGHUP) si Braise disparaît sans prévenir ; sinon il tournerait à vide.
+    private func launch() {
+        guard !stopped else { return }
+        var master: Int32 = -1, slave: Int32 = -1, name = [CChar](repeating: 0, count: 128)
+        guard openpty(&master, &slave, &name, nil, nil) == 0 else { return retry() }
+        var how: posix_spawnattr_t?
+        posix_spawnattr_init(&how)
+        posix_spawnattr_setflags(&how, Int16(POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT))
+        // Le shell ouvre le terminal une fois dans sa propre session, ce qui l'y rattache, puis cède la place à nettop.
+        // Interfaces physiques seulement, comme le total : un VPN y repasse déjà.
+        let tty = String(cString: name)
+        let order = "exec /usr/bin/nettop -P -L 0 -s 2 -x -n -t wifi -t wired -J bytes_in,bytes_out <\(tty) >\(tty) 2>/dev/null"
+        var argv = ["sh", "-c", order].map { strdup($0) } + [nil], child: pid_t = 0
+        let failed = posix_spawn(&child, "/bin/sh", nil, &how, &argv, environ)
+        argv.forEach { free($0) }
+        posix_spawnattr_destroy(&how)
+        guard failed == 0 else { close(master); close(slave); return retry() }
+        (seen, round, rest, pid) = ([:], 0, "", child)
+        let source = DispatchSource.makeReadSource(fileDescriptor: master, queue: queue)
+        source.setEventHandler { [weak self] in
+            var buf = [UInt8](repeating: 0, count: 65536)
+            let n = read(master, &buf, buf.count)
+            if n > 0 { self?.receive(String(decoding: buf[..<n], as: UTF8.self)) }
+        }
+        source.setCancelHandler { close(master); close(slave) }
+        let end = DispatchSource.makeProcessSource(identifier: child, eventMask: .exit, queue: queue)
+        end.setEventHandler { [weak self] in
+            var status: Int32 = 0
+            waitpid(child, &status, 0)
+            end.cancel()
+            source.cancel()
+            self?.pid = 0
+            self?.retry()
+        }
+        source.resume()
+        end.resume()
+        (reader, watcher) = (source, end)
+    }
+    private func retry() { queue.asyncAfter(deadline: .now() + 10) { [weak self] in self?.launch() } }
+    func stop() {
+        queue.sync {
+            stopped = true
+            if pid > 0 { kill(pid, SIGTERM) }
+            save()
+        }
+    }
+
+    private func receive(_ text: String) {
+        var lines = (rest + text).replacingOccurrences(of: "\r", with: "").components(separatedBy: "\n")
+        rest = lines.removeLast()
+        lines.forEach(feed)
+        if ProcessInfo.processInfo.systemUptime - savedAt > 30 { save() }
+    }
+    /// « Nom.pid,reçu,envoyé, » ; une ligne d'en-tête ouvre chaque relevé.
+    private func feed(_ line: String) {
+        let f = line.components(separatedBy: ",")
+        guard f.count >= 4 else { return }
+        if f[1] == "bytes_in" { round += 1; return }
+        guard let i = UInt64(f[f.count - 3]), let o = UInt64(f[f.count - 2]) else { return }
+        let who = f[..<(f.count - 3)].joined(separator: ","), old = seen[who]
+        seen[who] = [i, o]
+        // Le premier relevé contient le passé des connexions déjà ouvertes : il sert de point de départ.
+        guard round > 1 else { return }
+        let d = i >= old?[0] ?? 0 ? i - (old?[0] ?? 0) : i, u = o >= old?[1] ?? 0 ? o - (old?[1] ?? 0) : o
+        guard d + u > 0 else { return }
+        let path = owner(who), t = totals[path] ?? [0, 0]
+        totals[path] = [t[0] &+ d, t[1] &+ u]
+    }
+    private func owner(_ who: String) -> String {
+        if let p = owners[who] { return p }
+        let dot = who.lastIndex(of: ".") ?? who.endIndex
+        // Processus déjà terminé : il ne reste que son nom.
+        let path = who[dot...].dropFirst().description.isEmpty ? who : pid_t(who[dot...].dropFirst()).flatMap(AppSampler.appPath) ?? String(who[..<dot])
+        owners[who] = path
+        return path
+    }
+
+    private func save() {
+        savedAt = ProcessInfo.processInfo.systemUptime
+        store.set(["since": since, "totals": totals.mapValues { $0.map(NSNumber.init) }] as [String: Any], forKey: "usage.apps")
+    }
+    func reset() {
+        queue.async {
+            (self.totals, self.since) = ([:], Date())
+            self.save()
+        }
+    }
+    /// Les plus gros volumes, et le début du compte.
+    func top(count: Int = 5) -> (apps: [AppUsage], since: Date) {
+        queue.sync {
+            let best = totals.sorted { ($0.value[0] &+ $0.value[1], $0.key) > ($1.value[0] &+ $1.value[1], $1.key) }.prefix(count)
+            return (best.map { AppUsage(name: AppSampler.title($0.key), path: $0.key, value: Double($0.value[0]) + Double($0.value[1]),
+                                        split: (Double($0.value[0]), Double($0.value[1]))) }, since)
+        }
+    }
+    /// Pour l'autotest : traite des lignes toutes faites.
+    func test(_ text: String) { queue.sync { receive(text) } }
+}

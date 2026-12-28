@@ -55,14 +55,17 @@ final class Preview: NSView {
     private var order: [Slot] = [], images: [Slot: NSImage] = [:]
     private var held: (slot: Slot, grab: CGFloat, x: CGFloat)?   // valeur tenue, point de prise, pointeur
     private(set) var gap: CGFloat = 16
+    private var shared = false, backdrop: NSColor?   // mode compact : un seul fond
     var onReorder: (([Slot]) -> Void)?
 
     private var drawn: CGFloat { order.reduce(-gap) { $0 + (images[$1]?.size.width ?? 0) + gap } }
-    var total: CGFloat { drawn + max(CGFloat(Config.systemGap), gap) }   // avec les marges de macOS
-    private var scale: CGFloat { min(1, (bounds.width - 24) / max(1, drawn)) }
+    private var edge: CGFloat { shared && backdrop != nil ? 8 : 0 }
+    var total: CGFloat { drawn + 2 * edge + max(CGFloat(Config.systemGap), gap) }   // avec les marges de macOS
+    private var scale: CGFloat { min(1, (bounds.width - 24) / max(1, drawn + 2 * edge)) }
 
-    func show(_ slots: [Slot], _ imgs: [NSImage], gap: CGFloat) {
+    func show(_ slots: [Slot], _ imgs: [NSImage], gap: CGFloat, shared: Bool, backdrop: NSColor?) {
         self.gap = gap
+        (self.shared, self.backdrop) = (shared, backdrop)
         images = Dictionary(uniqueKeysWithValues: zip(slots, imgs))
         // Pendant un déplacement, les valeurs continuent de vivre mais l'ordre reste celui de la souris.
         if held == nil || Set(order) != Set(slots) { order = slots; held = nil }
@@ -83,7 +86,14 @@ final class Preview: NSView {
         let shape = NSBezierPath(roundedRect: bounds, xRadius: 11, yRadius: 11)
         NSGradient(starting: NSColor(srgbRed: 0.27, green: 0.11, blue: 0.22, alpha: 1),
                    ending: NSColor(srgbRed: 0.13, green: 0.05, blue: 0.13, alpha: 1))!.draw(in: shape, angle: -90)
-        NSAppearance(named: .darkAqua)!.performAsCurrentDrawingAppearance {
+        if shared, let backdrop {
+            let r = NSRect(x: bounds.midX - (drawn / 2 + edge) * scale, y: bounds.midY - 12 * scale, width: (drawn + 2 * edge) * scale, height: 24 * scale)
+            backdrop.setFill()
+            NSBezierPath(roundedRect: r, xRadius: r.height / 2, yRadius: r.height / 2).fill()
+        }
+        let look = shared ? backdrop.flatMap(Ember.look(on:)) : nil
+        (look ?? NSAppearance(named: .darkAqua)!).performAsCurrentDrawingAppearance {
+            if shared { for f in frames().dropLast() { Ember.divider(x: f.frame.maxX + gap * scale / 2, midY: bounds.midY) } }
             for (s, f) in frames() {
                 guard s == held?.slot else { images[s]?.draw(in: f); continue }
                 // Emplacement où la valeur se posera.
@@ -154,7 +164,7 @@ final class SettingsController: NSObject, NSWindowDelegate {
     private let backdrop = NSPopUpButton(), well = NSColorWell()
     private let palette = NSPopUpButton(), calm = NSColorWell(), busy = NSColorWell(), link = NSPopUpButton(), language = NSPopUpButton()
     private let spacing = NSSlider(), spacingValue = NSTextField(labelWithString: "")
-    private let login = EmberCheck(tr("Ouvrir au démarrage", "Open at login"))
+    private let login = EmberCheck(tr("Ouvrir au démarrage", "Open at login")), compact = EmberCheck(tr("Mode compact", "Compact mode"))
     private static let width: CGFloat = 764
 
     init(_ c: Config) {
@@ -330,6 +340,11 @@ final class SettingsController: NSObject, NSWindowDelegate {
         language.target = self; language.action = #selector(languageChanged)
         language.toolTip = tr("« Automatique » suit la langue du Mac.", "“Automatic” follows your Mac’s language.")
         put(language, in: general, 152, 146, 140, 26)
+        compact.onToggle = { [unowned self] on in self.config.compact = on }
+        compact.toolTip = tr("Un seul fond pour toutes les infos, débits abrégés (« 12 M » pour 12 Mo/s) et bande passante sans libellé.",
+                             "A single background for all items, short speeds (“12 M” for 12 MB/s) and no bandwidth label.")
+        put(compact, in: general, 429, 146, 26, 26)
+        put(text(tr("Mode compact", "Compact mode"), 13), in: general, 460, 150, 200, 18)
         login.onToggle = { [unowned self] on in self.setLogin(on) }
         put(login, in: general, 9, 180, 26, 26)
         put(text(tr("Ouvrir au démarrage du Mac", "Open at login"), 13), in: general, 40, 184, 240, 18)
@@ -398,7 +413,9 @@ final class SettingsController: NSObject, NSWindowDelegate {
         palette.selectItem(at: Ember.themes.firstIndex { $0.name == key } ?? Ember.themes.count)
         for (w, c) in [(calm, p[0]), (busy, p[2])] where Ember.hex(w.color) != Ember.hex(c) { w.color = c }
         if Int(spacing.doubleValue.rounded()) != config.gap { spacing.doubleValue = Double(config.gap) }
-        spacingValue.stringValue = "\(config.gap) pt"
+        spacingValue.stringValue = "\(config.spacing) pt"
+        compact.state = config.compact ? .on : .off
+        spacing.isEnabled = !config.compact   // l'écart compact est fixe
         if let h = config.background {
             backdrop.selectItem(at: (Ember.backgrounds.firstIndex { $0.hex == h } ?? Ember.backgrounds.count) + 1)
             if Ember.hex(well.color) != h, let c = Ember.color(hex: h) { well.color = c }
@@ -427,7 +444,7 @@ final class SettingsController: NSObject, NSWindowDelegate {
                               range: NSRange(location: 0, length: line.length))
             r.value.attributedStringValue = line
         }
-        preview.show(config.bar, images, gap: CGFloat(config.gap))
+        preview.show(config.bar, images, gap: CGFloat(config.spacing), shared: config.compact && config.grouped, backdrop: config.background.flatMap(Ember.color(hex:)))
         let room = NSScreen.main.map { $0.auxiliaryTopRightArea?.width ?? $0.frame.width / 2 } ?? 700
         let wide = preview.total > room * 0.6
         hint.stringValue = tr("Place occupée dans la barre : \(Int(preview.total)) points.", "Space used in the menu bar: \(Int(preview.total)) points.")
@@ -438,6 +455,7 @@ final class SettingsController: NSObject, NSWindowDelegate {
 
     @objc private func rateChanged() { config.interval = [1.0, 2.0, 5.0][rate.indexOfSelectedItem] }
     @objc private func languageChanged() { config.language = Language.allCases[language.indexOfSelectedItem] }
+    func toggleCompact() { compact.performClick(nil) }
     func chooseLanguage(_ l: Language) { language.selectItem(withTitle: l.title); language.sendAction(language.action, to: language.target) }
     @objc private func linkChanged() { config.link = LinkMode.allCases[link.indexOfSelectedItem] }
     @objc private func paletteChanged() {

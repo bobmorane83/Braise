@@ -2,20 +2,22 @@
 
 **English** | [Français](README.fr.md)
 
-Activity monitor for the Mac menu bar: processor, graphics, memory, network, bandwidth (download and upload),
+Activity monitor for the Mac menu bar: processor, graphics, memory, data, bandwidth (download and upload),
 Wi-Fi reception, storage, disk reads and writes, battery, temperature, fans and power. In English and French.
 
 - **Click** an icon: a panel opens with the tiles you chose, the details of that item and the top apps.
 - **Right-click**: open Settings, quit.
 - **Wi-Fi**: the Wi-Fi page lists the access points in range; click one to join it. macOS requires the Location Services
   permission for this (Braise does not read your location). Remembered passwords are stored in your keychain.
+- **Data**: its page shows the data received and sent since the last reset, in total and by app, even across restarts.
 - **Order**: in Settings, drag the values in the purple preview.
 - **Settings** (right-click or gear button): for each item, show it in the bar and in the panel, with its label, graph and value.
   “Icon” replaces the label text with an icon of your choice, “Stacked” puts the value below the label or icon,
   and “Tinted” colors the numbers by level, using the graph theme.
   For the whole app: refresh rate, graph width, density and colors,
   link quality dot (Wi-Fi signal or Internet), icon background color,
-  spacing between items (below 16 points, they merge into a single icon), language
+  spacing between items (below 16 points, they merge into a single icon), compact mode (one shared background
+  and shorter texts, to save room in the menu bar), language
   (English, French or your Mac's language), and open at login.
   If macOS hides the icons for lack of room, opening the app again goes straight to Settings.
 
@@ -23,7 +25,7 @@ Wi-Fi reception, storage, disk reads and writes, battery, temperature, fans and 
 
 macOS 13 or later, on an Apple Silicon Mac (M1 or later).
 
-1. Download `Braise-1.1.dmg` from the [Releases](https://github.com/bobmorane83/Braise/releases) page, open it and drag Braise to Applications.
+1. Download `Braise-1.2.dmg` from the [Releases](https://github.com/bobmorane83/Braise/releases) page, open it and drag Braise to Applications.
 2. Open Braise. The app is not notarized by Apple, so macOS blocks it the first time.
    Go to System Settings → Privacy & Security and click “Open Anyway”.
 

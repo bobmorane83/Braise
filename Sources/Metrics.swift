@@ -10,7 +10,7 @@ enum Metric: String, CaseIterable {
         case .cpu: return tr("Processeur", "Processor")
         case .gpu: return tr("Graphismes", "Graphics")
         case .ram: return tr("Mémoire", "Memory")
-        case .net: return tr("Réseau", "Network")
+        case .net: return tr("Données", "Data")
         case .band: return tr("Bande passante", "Bandwidth")
         case .wifi: return "Wi-Fi"
         case .disk: return tr("Stockage", "Storage")
@@ -48,6 +48,12 @@ enum Metric: String, CaseIterable {
         default: return tr("100 %", "100%")
         }
     }
+    /// Même rôle en mode compact : débits abrégés, et consommation courante d'un portable (au-delà, le texte rétrécit).
+    var widestCompact: String { self == .power ? tr("99,9 W", "99.9 W") : Self.abridged(widest) }
+    /// « 12 Mo/s » → « 12 M ».
+    static func abridged(_ s: String) -> String {
+        s.replacingOccurrences(of: " ([KMGT])[oB]/s", with: " $1", options: .regularExpression).replacingOccurrences(of: "/s", with: "")
+    }
     /// Icônes proposées à la place du libellé (symboles de macOS) ; la première sert au mode Automatique.
     var icons: [(symbol: String, name: String)] {
         switch self {
@@ -84,6 +90,8 @@ struct Reading {
     var text: String?
     /// Bande passante : niveaux descendant et montant, dessinés séparément.
     var split: (down: Double, up: Double)?
+    /// Batterie : en charge.
+    var charging = false
     /// Bande passante : qualité de la liaison, si l'option est active.
     var link: Link?
     func display(_ m: Metric) -> String { text ?? formatValue(m, raw) }
@@ -147,6 +155,29 @@ final class SystemSampler {
     private let sensors = Sensors()
     private let probe = LinkProbe()
     var linkMode = LinkMode.off   // à modifier depuis la file de mesure
+    private let store: UserDefaults
+    private var usage: Usage, savedAt: TimeInterval = 0
+    private let boot: String
+
+    init(store: UserDefaults) {
+        self.store = store
+        var id = [CChar](repeating: 0, count: 64), n = 64
+        sysctlbyname("kern.bootsessionuuid", &id, &n, nil, 0)
+        boot = String(cString: id)
+        usage = Usage(store.dictionary(forKey: "usage")) ?? Usage(since: Self.booted)
+    }
+    static var booted: Date {
+        var t = timeval(), size = MemoryLayout<timeval>.size
+        sysctlbyname("kern.boottime", &t, &size, nil, 0)
+        return Date(timeIntervalSince1970: Double(t.tv_sec))
+    }
+    // Comme `sample`, à appeler depuis la file de mesure.
+    var usageStart: Date { usage.since }
+    func resetUsage() { usage.reset(); saveUsage() }
+    func saveUsage() {
+        store.set(usage.saved, forKey: "usage")
+        savedAt = ProcessInfo.processInfo.systemUptime
+    }
 
     func sample(_ wanted: Set<Metric> = Set(Metric.allCases)) -> [Metric: Reading] {
         var out: [Metric: Reading] = [:]
@@ -159,12 +190,16 @@ final class SystemSampler {
             case .ram: out[m] = ram()
             case .net:
                 out[m] = network
+                // La fiche montre ce qui a été consommé ; le débit du moment est déjà sur la tuile.
+                out[m]?.details = [(tr("Reçu", "Received"), formatBytes(Double(usage.down))), (tr("Envoyé", "Sent"), formatBytes(Double(usage.up))),
+                                   (tr("Total", "Total"), formatBytes(Double(usage.down) + Double(usage.up))), (tr("Depuis", "Since"), usage.start)]
+                    + (network?.details.filter { $0.name.hasPrefix("IP") } ?? [])
                 out[m]?.text = nil
                 out[m]?.split = nil
             case .band:
                 out[m] = network
                 if let l = probe.sample(linkMode), let n = network {
-                    // Six lignes au plus : les totaux restent visibles dans « Réseau ».
+                    // Six lignes au plus : les totaux restent visibles dans « Données ».
                     out[m]?.link = l
                     out[m]?.details = Array((n.details.prefix(2) + l.details + n.details.filter { $0.name.hasPrefix("IP") }).prefix(6))
                 }
@@ -203,14 +238,12 @@ final class SystemSampler {
         }
         var load = [Double](repeating: 0, count: 3)
         getloadavg(&load, 3)
-        var boot = timeval(), size = MemoryLayout<timeval>.size
-        sysctlbyname("kern.boottime", &boot, &size, nil, 0)
         let v = min(1, u + s)
         return Reading(level: v, raw: v, details: [
             (tr("Applis", "Apps"), percent(u)), (tr("Système", "System"), percent(s)),
             (tr("Charge 1 min", "Load, 1 min"), decimal(load[0], 2)), (tr("Charge 15 min", "Load, 15 min"), decimal(load[2], 2)),
             (tr("Cœurs", "Cores"), "\(ProcessInfo.processInfo.activeProcessorCount)"),
-            (tr("Allumé depuis", "Uptime"), duration(Date().timeIntervalSince1970 - Double(boot.tv_sec)))])
+            (tr("Allumé depuis", "Uptime"), duration(Date().timeIntervalSince(Self.booted)))])
     }
 
     /// Réception : -100 dBm = 0 %, -50 dBm = 100 %. Absente seulement si ce Mac n'a pas de Wi-Fi.
@@ -279,7 +312,7 @@ final class SystemSampler {
         guard sysctl(&mib, 6, nil, &len, nil, 0) == 0, len > 0 else { return nil }
         var buf = [UInt8](repeating: 0, count: len)
         guard sysctl(&mib, 6, &buf, &len, nil, 0) == 0 else { return nil }
-        var down: UInt64 = 0, up: UInt64 = 0
+        var down: UInt64 = 0, up: UInt64 = 0, counters: Usage.Counters = [:]
         buf.withUnsafeBytes { p in
             var off = 0
             while off + MemoryLayout<if_msghdr>.size <= len {
@@ -292,15 +325,18 @@ final class SystemSampler {
                     if if_indextoname(UInt32(h2.ifm_index), &name) != nil, String(cString: name).hasPrefix("en") {
                         down &+= h2.ifm_data.ifi_ibytes
                         up &+= h2.ifm_data.ifi_obytes
+                        counters[String(cString: name)] = [h2.ifm_data.ifi_ibytes, h2.ifm_data.ifi_obytes]
                     }
                 }
                 off += Int(h.ifm_msglen)
             }
         }
         let (d, u) = netRate.feed(down, up)
+        usage.feed(counters, boot: boot)
+        if ProcessInfo.processInfo.systemUptime - savedAt > 30 { saveUsage() }
         return Reading(level: logLevel(d + u, top: 1e8), raw: d + u, details: [
             (tr("Réception", "Download"), formatBytes(d) + "/s"), (tr("Envoi", "Upload"), formatBytes(u) + "/s"),
-            (tr("Reçu (total)", "Received (total)"), formatBytes(Double(down))), (tr("Envoyé (total)", "Sent (total)"), formatBytes(Double(up)))] + addresses(),
+            (tr("Reçu (total)", "Received (total)"), formatBytes(Double(usage.down))), (tr("Envoyé (total)", "Sent (total)"), formatBytes(Double(usage.up)))] + addresses(),
             text: "↓ \(formatBytes(d))/s\n↑ \(formatBytes(u))/s",
             split: (logLevel(d, top: 1e8), logLevel(u, top: 1e8)))
     }
@@ -370,7 +406,7 @@ final class SystemSampler {
                 d.append((a >= 0 ? tr("Charge", "Charge rate") : tr("Décharge", "Discharge rate"), decimal(abs(Double(a)) * v / 1e6) + " W"))
             }
             if let t = num("Temperature") { d.append((tr("Température", "Temperature"), decimal(t / 100) + " °C")) }
-            out = Reading(level: min(1, cur / cap), raw: min(1, cur / cap), details: d)
+            out = Reading(level: min(1, cur / cap), raw: min(1, cur / cap), details: d, charging: charging)
         }
         return out
     }

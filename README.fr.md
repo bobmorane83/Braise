@@ -2,20 +2,22 @@
 
 [English](README.md) | **Français**
 
-Moniteur d'activité pour la barre des menus du Mac : processeur, graphismes, mémoire, réseau, bande passante
+Moniteur d'activité pour la barre des menus du Mac : processeur, graphismes, mémoire, données, bande passante
 (descendante et montante), réception Wi-Fi, stockage, lectures/écritures, batterie, température, ventilateurs, consommation.
 
 - **Clic** sur une icône : panneau avec les tuiles choisies, le détail de la mesure et les applis les plus gourmandes.
 - **Clic droit** : ouvrir les réglages, quitter.
 - **Wi-Fi** : la fiche liste les points d'accès à portée ; un clic en rejoint un. macOS exige pour cela l'autorisation
   de localisation (Braise ne lit pas la position). Les mots de passe retenus vont dans le trousseau.
+- **Données** : la fiche montre les données reçues et envoyées depuis la dernière remise à zéro, au total et par appli, même après un redémarrage.
 - **Ordre** : dans les réglages, glisser les valeurs dans l'aperçu violet.
 - **Réglages** (clic droit ou roue dentée) : pour chaque info, présence dans la barre et le panneau, libellé, colonnes, valeur,
   « Icône » pour remplacer le texte du libellé par une icône au choix, « Empilé » pour placer la valeur sous le libellé ou l'icône,
   et « Teinté » pour colorer les chiffres selon leur niveau, avec le thème des graphes.
   Pour l'ensemble : rafraîchissement, largeur, densité et couleur des graphes,
   point de qualité de la liaison (signal Wi-Fi ou Internet), couleur de fond des icônes,
-  séparation entre les infos (sous 16 points, elles sont réunies en une seule icône), langue
+  séparation entre les infos (sous 16 points, elles sont réunies en une seule icône),
+  mode compact (un seul fond et des textes plus courts, pour gagner de la place), langue
   (français, anglais ou celle du Mac), ouverture au démarrage.
   Si macOS masque les icônes faute de place, relancer l'app ouvre directement les réglages.
 
@@ -23,7 +25,7 @@ Moniteur d'activité pour la barre des menus du Mac : processeur, graphismes, m�
 
 macOS 13 ou plus récent, sur Mac Apple Silicon (M1 ou plus récent).
 
-1. Télécharger `Braise-1.1.dmg` depuis la page [Releases](https://github.com/bobmorane83/Braise/releases), l'ouvrir et glisser Braise dans Applications.
+1. Télécharger `Braise-1.2.dmg` depuis la page [Releases](https://github.com/bobmorane83/Braise/releases), l'ouvrir et glisser Braise dans Applications.
 2. Ouvrir Braise. L'app n'est pas notariée par Apple : macOS la bloque la première fois.
    Aller alors dans Réglages Système → Confidentialité et sécurité, puis cliquer sur « Ouvrir quand même ».
 

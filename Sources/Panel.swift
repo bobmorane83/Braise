@@ -14,6 +14,7 @@ final class TileView: NSView {
     var density = Density.normal
     var tinted = false
     var caption = ""   // stockage : « occupé / capacité », écrit dans la barre
+    var charging = false
     var link: Link? { didSet { needsDisplay = true } }
     var value = "–" { didSet { needsDisplay = true; setAccessibilityLabel("\(metric.title) \(value)") } }
     var selected = false { didSet { needsDisplay = true; setAccessibilitySelected(selected) } }
@@ -42,6 +43,10 @@ final class TileView: NSView {
             if let v = history.last { Ember.gauge(v, in: NSRect(x: 12, y: (bounds.height - 30) / 2 - 9, width: bounds.width - 24, height: 20), [(caption, .center)], size: 10.5) }
             return
         }
+        if metric == .battery {
+            if let v = history.last { Ember.battery(v, charging: charging, value, in: NSRect(x: 12, y: (bounds.height - 30) / 2 - 14, width: bounds.width - 24, height: 30)) }
+            return
+        }
         let lines = value.components(separatedBy: "\n"), inks = tinted ? Ember.inks(metric, history, split) : []
         if lines.count == 2 {
             if let link { Ember.dot(link.quality, at: NSPoint(x: 15.5, y: bounds.height - 37)) }
@@ -64,12 +69,14 @@ final class DetailView: NSView {
     var metric: Metric = .cpu
     var level = 0.0   // remplissage du stockage
     var details: [Detail] = [] { didSet { needsDisplay = true; updateAccessibility() } }
+    var appsSince: String?   // si le suivi par appli a commencé après le compte général
     var apps: [AppUsage]? { didSet { needsDisplay = true; updateAccessibility() } }
     static let height: CGFloat = 246
     private static let row: CGFloat = 30
     private var icons: [String: NSImage] = [:]
 
     private func label(_ a: AppUsage) -> String {
+        if let s = a.split { return "↓ \(formatBytes(s.down))  ↑ \(formatBytes(s.up))" }
         switch metric {
         case .ram: return formatBytes(a.value)
         case .net, .band, .io: return formatValue(metric, a.value)
@@ -84,7 +91,8 @@ final class DetailView: NSView {
     }
     private func pair(_ d: Detail, in r: NSRect) {
         // Mêmes couleurs que la tuile pour les deux débits.
-        let tint = metric != .band ? NSColor.labelColor : d.name == tr("Réception", "Download") ? Ember.down : d.name == tr("Envoi", "Upload") ? Ember.up : .labelColor
+        let tint = metric != .band && metric != .net ? NSColor.labelColor : [tr("Réception", "Download"), tr("Reçu", "Received")].contains(d.name) ? Ember.down
+            : [tr("Envoi", "Upload"), tr("Envoyé", "Sent")].contains(d.name) ? Ember.up : .labelColor
         let v = styled(d.value, 11.5, .medium, tint), vw = min(ceil(v.size().width), r.width * 0.7)
         v.draw(in: NSRect(x: r.maxX - vw, y: r.minY, width: vw + 1, height: 16))
         styled(d.name, 11.5, .regular, .secondaryLabelColor)
@@ -108,10 +116,10 @@ final class DetailView: NSView {
             pair(d, in: NSRect(x: 2 + CGFloat(i % 2) * (half + 18), y: bounds.height - 18 - CGFloat(i / 2) * 20, width: half - 2, height: 16))
         }
         let top = bounds.height - 88
-        styled(metric == .wifi ? tr("Points d'accès à portée", "Access points in range") : tr("Applis les plus gourmandes", "Top apps"), 11, .semibold, .secondaryLabelColor).draw(at: NSPoint(x: 2, y: top + 6))
+        styled(metric == .net ? tr("Données par appli", "Data by app") + (appsSince.map { tr(" · depuis le ", " · since ") + $0 } ?? "") : metric == .wifi ? tr("Points d'accès à portée", "Access points in range") : tr("Applis les plus gourmandes", "Top apps"), 11, .semibold, .secondaryLabelColor).draw(at: NSPoint(x: 2, y: top + 6))
         if metric == .wifi { return }   // la liste est une vue à part
         guard let apps, !apps.isEmpty else {
-            styled(apps == nil ? tr("Mesure en cours…", "Measuring…") : tr("Aucune activité notable", "No notable activity"), 12, .regular, .secondaryLabelColor)
+            styled(apps == nil ? tr("Mesure en cours…", "Measuring…") : metric == .net ? tr("Aucune donnée échangée pour l'instant", "No data exchanged yet") : tr("Aucune activité notable", "No notable activity"), 12, .regular, .secondaryLabelColor)
                 .draw(at: NSPoint(x: 2, y: top - 22))
             return
         }
@@ -121,7 +129,12 @@ final class DetailView: NSView {
             let icon = icons[a.path] ?? NSWorkspace.shared.icon(forFile: a.path)
             icons[a.path] = icon
             icon.draw(in: NSRect(x: 0, y: y + 5, width: 20, height: 20))
-            let v = styled(label(a), 12, .medium), vw = ceil(v.size().width)
+            let v = NSMutableAttributedString(attributedString: styled(label(a), 12, .medium)), vw = ceil(v.size().width)
+            if a.split != nil {
+                let cut = (v.string as NSString).range(of: "↑").location
+                v.addAttribute(.foregroundColor, value: Ember.down, range: NSRange(location: 0, length: cut))
+                v.addAttribute(.foregroundColor, value: Ember.up, range: NSRange(location: cut, length: v.length - cut))
+            }
             v.draw(at: NSPoint(x: bounds.width - vw, y: y + 11))
             styled(a.name, 12).draw(in: NSRect(x: 28, y: y + 11, width: bounds.width - vw - 40, height: 16))
             let share = a.value / most
@@ -135,11 +148,13 @@ final class DetailView: NSView {
 final class PanelController: NSViewController {
     var onPick: ((Metric) -> Void)?
     var onSettings: (() -> Void)?
+    var onReset: (() -> Void)?
     private var tiles: [TileView] = []
     private let detail = DetailView()
     let points = AccessPointList(frame: .zero)
     private let heading = NSTextField(labelWithString: "")
     private let gear = NSButton()
+    let reset = NSButton()   // données consommées, fiche Données
     private(set) var size = NSSize(width: 320, height: 300)
 
     override func loadView() {
@@ -150,10 +165,17 @@ final class PanelController: NSViewController {
         gear.contentTintColor = .secondaryLabelColor
         gear.target = self
         gear.action = #selector(openSettings)
-        [heading, gear, detail, points].forEach(view.addSubview)
+        reset.bezelStyle = .rounded
+        reset.controlSize = .small
+        reset.font = .systemFont(ofSize: NSFont.systemFontSize(for: .small))
+        reset.target = self
+        reset.action = #selector(resetUsage)
+        reset.isHidden = true
+        [heading, gear, reset, detail, points].forEach(view.addSubview)
         points.isHidden = true
     }
     @objc private func openSettings() { onSettings?() }
+    @objc private func resetUsage() { onReset?() }
 
     /// Dispose les tuiles choisies : deux par rangée, trois au-delà de quatre.
     func layout(_ metrics: [Metric]) {
@@ -176,6 +198,10 @@ final class PanelController: NSViewController {
         }
         heading.frame = NSRect(x: pad, y: 8 + DetailView.height + 6, width: size.width - 2 * pad - 30, height: 18)
         gear.frame = NSRect(x: size.width - pad - 22, y: 8 + DetailView.height + 4, width: 22, height: 22)
+        reset.title = tr("Remettre à zéro", "Reset")
+        reset.toolTip = tr("Recommence à compter les données reçues et envoyées", "Starts counting received and sent data again")
+        reset.sizeToFit()
+        reset.setFrameOrigin(NSPoint(x: gear.frame.minX - reset.frame.width - 6, y: gear.frame.midY - reset.frame.height / 2))
         detail.frame = NSRect(x: pad, y: 8, width: size.width - 2 * pad, height: DetailView.height)
         points.frame = NSRect(x: pad, y: 8, width: size.width - 2 * pad, height: DetailView.height - 88)
         preferredContentSize = size
@@ -186,6 +212,7 @@ final class PanelController: NSViewController {
             t.split = split
             t.density = density
             t.link = readings[t.metric]?.link
+            t.charging = readings[t.metric]?.charging ?? false
             t.tinted = tinted.contains(t.metric)
             if t.metric == .disk, let d = readings[.disk]?.details, d.count == 3 { t.caption = Self.ratio(d[0].value, d[2].value) }
             t.history = history[t.metric] ?? []
@@ -194,6 +221,7 @@ final class PanelController: NSViewController {
         }
         heading.stringValue = shown.title + (auto ? " (auto)" : "")
         points.isHidden = shown != .wifi
+        reset.isHidden = shown != .net
         detail.metric = shown
         detail.level = readings[shown]?.level ?? 0
         detail.details = readings[shown]?.details ?? []
@@ -203,7 +231,7 @@ final class PanelController: NSViewController {
         let u = used.components(separatedBy: " "), t = total.components(separatedBy: " ")
         return u.last == t.last ? "\(u[0]) / \(total)" : "\(used) / \(total)"
     }
-    func show(apps: [AppUsage]?) { detail.apps = apps }
+    func show(apps: [AppUsage]?, since: String? = nil) { detail.appsSince = since; detail.apps = apps }
     var listed: [AppUsage]? { detail.apps }
     var detailCount: Int { detail.details.count }
     var tileCount: Int { tiles.count }

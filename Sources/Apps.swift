@@ -1,7 +1,10 @@
 import Foundation
 import IOKit
 
-struct AppUsage { let name: String; let path: String; let value: Double }
+struct AppUsage {
+    let name: String, path: String, value: Double
+    var split: (down: Double, up: Double)?   // volumes consommés, fiche Données
+}
 
 /// Répartition par application. N'est sollicité que lorsque le panneau est ouvert.
 final class AppSampler {
@@ -46,19 +49,25 @@ final class AppSampler {
             if let path = owner(pid) { groups[path, default: 0] += v }
         }
         return groups.sorted { $0.value > $1.value }.prefix(count).map {
-            let file = ($0.key as NSString).lastPathComponent
-            return AppUsage(name: file.hasSuffix(".app") ? String(file.dropLast(4)) : file, path: $0.key, value: $0.value)
+            AppUsage(name: Self.title($0.key), path: $0.key, value: $0.value)
         }
     }
 
-    /// Rattache un processus auxiliaire à l'app la plus englobante de son chemin.
+    static func title(_ path: String) -> String {
+        let file = (path as NSString).lastPathComponent
+        return file.hasSuffix(".app") ? String(file.dropLast(4)) : file
+    }
     private func owner(_ pid: pid_t) -> String? {
         if let p = paths[pid] { return p }
+        paths[pid] = Self.appPath(pid)
+        return paths[pid]
+    }
+    /// Rattache un processus auxiliaire à l'app la plus englobante de son chemin.
+    static func appPath(_ pid: pid_t) -> String? {
         var buf = [CChar](repeating: 0, count: 4096)
         guard proc_pidpath(pid, &buf, UInt32(buf.count)) > 0 else { return nil }
         var path = String(cString: buf)
         if let r = path.range(of: ".app/") { path = String(path[..<r.lowerBound]) + ".app" }
-        paths[pid] = path
         return path
     }
 

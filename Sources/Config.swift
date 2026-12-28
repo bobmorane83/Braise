@@ -112,7 +112,20 @@ final class Config {
         set { set(newValue, "gap") }
     }
     /// Plus serré que macOS ne le permet : toutes les infos partagent une seule icône.
-    var grouped: Bool { gap < Self.systemGap && bar.count > 1 }
+    var grouped: Bool { (compact || gap < Self.systemGap) && bar.count > 1 }
+    /// Un seul fond pour toutes les infos, séparées par un trait, et des textes plus courts.
+    var compact: Bool {
+        get { store.bool(forKey: "compact") }
+        set { set(newValue, "compact") }
+    }
+    static let compactGap = 9
+    /// Écart réellement appliqué entre les infos.
+    var spacing: Int { compact && grouped ? Self.compactGap : gap }
+    /// Éléments affichés dans la barre : en compact, les flèches de la bande passante se passent de libellé.
+    func shownParts(_ s: Slot) -> Parts {
+        let p = parts(s)
+        return compact && s == .metric(.band) && p.contains(.value) ? p.subtracting(.label) : p
+    }
     /// Fond des icônes, en RRVVBBAA ; nil = aucun.
     var background: String? {
         get { store.string(forKey: "background") }
@@ -124,7 +137,7 @@ final class Config {
         bar = now + Slot.all.filter { $0 != .auto && has($0) && !now.contains($0) }
     }
     func reset() {
-        for k in ["bar", "mode", "panel", "columns", "interval", "background", "gap", "density", "palette", "link"] + Slot.all.flatMap({ ["parts." + $0.key, "icon." + $0.key] }) { store.removeObject(forKey: k) }
+        for k in ["bar", "mode", "panel", "columns", "interval", "background", "gap", "density", "palette", "link", "compact"] + Slot.all.flatMap({ ["parts." + $0.key, "icon." + $0.key] }) { store.removeObject(forKey: k) }
         onChange?()
     }
 }
