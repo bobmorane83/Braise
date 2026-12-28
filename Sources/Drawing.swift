@@ -247,10 +247,18 @@ enum Ember {
         return (text.size(), { text.draw(at: $0) })
     }
 
+    /// Temps faible du clignotement : presque effacé, à la même place.
+    private static func faded(_ on: Bool, _ draw: () -> Void) {
+        NSGraphicsContext.saveGraphicsState()
+        if on { NSGraphicsContext.current?.cgContext.setAlpha(0.12) }
+        draw()
+        NSGraphicsContext.restoreGraphicsState()
+    }
+
     /// La largeur ne dépend que des réglages, jamais de la valeur : la barre des menus ne bouge pas.
     /// `minWidth` : place commune à toutes les mesures que le mode Automatique peut montrer.
     static func statusImage(_ m: Metric, history: [Double], value: String, minWidth: CGFloat = 0, split: [Split] = [], parts: Parts = .all, count: Int = 8,
-                            density: Density = .normal, link: Quality? = nil, icon: String? = nil, compact: Bool = false) -> NSImage {
+                            density: Density = .normal, link: Quality? = nil, icon: String? = nil, compact: Bool = false, dim: Bool = false) -> NSImage {
         let widest = compact ? m.widestCompact : m.widest, value = compact ? Metric.abridged(value) : value
         // `count` fixe la largeur du graphe ; la densité, le nombre réel de colonnes dans cette largeur.
         let bars = density.count(in: CGFloat(count * 5 - 2)), graphW = density.width(bars)
@@ -267,8 +275,10 @@ enum Ember {
             let textW = max(ceil(max(labelW, (widest as NSString).size(withAttributes: low).width)), minWidth - side)
             let img = NSImage(size: NSSize(width: textW + side, height: 22), flipped: false) { _ in
                 // Centrés : la place libre se répartit des deux côtés.
-                top.draw(NSPoint(x: (textW - labelW) / 2, y: icon == nil ? 12 : 12.5))
-                fit(number(value, low[.font] as! NSFont, inks.first), width: textW, x: { (textW - $0) / 2 }, y: { _ in 0 })
+                faded(dim) {
+                    top.draw(NSPoint(x: (textW - labelW) / 2, y: icon == nil ? 12 : 12.5))
+                    fit(number(value, low[.font] as! NSFont, inks.first), width: textW, x: { (textW - $0) / 2 }, y: { _ in 0 })
+                }
                 if colsW > 0 {
                     columns(history, count: bars, in: NSRect(x: textW + gap, y: 3, width: colsW, height: 16), gap: density.gap, inverted: m.lowIsHot)
                 }
@@ -291,7 +301,7 @@ enum Ember {
         let total = max(minWidth, widths.reduce(0, +) + gap * CGFloat(max(0, widths.count - 1)))
         let img = NSImage(size: NSSize(width: max(total, 1), height: 18), flipped: false) { _ in
             var x: CGFloat = 0
-            if labelW > 0 { label.draw(NSPoint(x: 0, y: icon == nil ? 3.5 : 2.5)); x = labelW + gap }
+            if labelW > 0 { faded(dim) { label.draw(NSPoint(x: 0, y: icon == nil ? 3.5 : 2.5)) }; x = labelW + gap }
             if colsW > 0 {
                 let area = NSRect(x: x, y: 2, width: colsW, height: 14)
                 if m == .band { splitColumns(split, count: bars, in: area, gap: density.gap) }
@@ -309,7 +319,7 @@ enum Ember {
                         room -= arrow.size().width
                         text = text.attributedSubstring(from: NSRange(location: 2, length: text.length - 2))
                     }
-                    fit(text, width: room, x: { total - $0 }, y: y)
+                    faded(dim) { fit(text, width: room, x: { total - $0 }, y: y) }
                 }
             }
             return true

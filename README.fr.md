@@ -31,6 +31,7 @@ Moniteur d'activité pour la barre des menus du Mac : processeur, graphismes, m�
 - **Wi-Fi** : la fiche liste les points d'accès à portée ; un clic en rejoint un. macOS exige pour cela l'autorisation
   de localisation (Braise ne lit pas la position). Les mots de passe retenus vont dans le trousseau.
 - **Données** : la fiche montre les données reçues et envoyées depuis la dernière remise à zéro, au total et par appli, même après un redémarrage.
+- **Attention** : pour les infos en pourcentage, fait clignoter le libellé et la valeur dans la barre sous ou sur un seuil ; chaque info a son sens et son pourcentage, et le rythme se règle aussi.
 - **Ordre** : dans les réglages, glisser les valeurs dans l'aperçu violet.
 - **Réglages** (clic droit ou roue dentée) : pour chaque info, présence dans la barre et le panneau, libellé, colonnes, valeur,
   « Icône » pour remplacer le texte du libellé par une icône au choix, « Empilé » pour placer la valeur sous le libellé ou l'icône,
@@ -46,7 +47,7 @@ Moniteur d'activité pour la barre des menus du Mac : processeur, graphismes, m�
 
 macOS 13 ou plus récent, sur Mac Apple Silicon (M1 ou plus récent).
 
-1. Télécharger `Braise-1.4.dmg` depuis la page [Releases](https://github.com/bobmorane83/Braise/releases), l'ouvrir et glisser Braise dans Applications.
+1. Télécharger `Braise-1.5.dmg` depuis la page [Releases](https://github.com/bobmorane83/Braise/releases), l'ouvrir et glisser Braise dans Applications.
 2. Ouvrir Braise. L'app n'est pas notariée par Apple : macOS la bloque la première fois.
    Aller alors dans Réglages Système → Confidentialité et sécurité, puis cliquer sur « Ouvrir quand même ».
 

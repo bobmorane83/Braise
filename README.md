@@ -31,6 +31,7 @@ Wi-Fi reception, storage, disk reads and writes, battery, temperature, fans and 
 - **Wi-Fi**: the Wi-Fi page lists the access points in range; click one to join it. macOS requires the Location Services
   permission for this (Braise does not read your location). Remembered passwords are stored in your keychain.
 - **Data**: its page shows the data received and sent since the last reset, in total and by app, even across restarts.
+- **Alert**: for percentage items, blinks the label and value in the bar when they go below or above a threshold; each item has its own direction and percentage, and the blinking speed is adjustable.
 - **Order**: in Settings, drag the values in the purple preview.
 - **Settings** (right-click or gear button): for each item, show it in the bar and in the panel, with its label, graph and value.
   “Icon” replaces the label text with an icon of your choice, “Stacked” puts the value below the label or icon,
@@ -46,7 +47,7 @@ Wi-Fi reception, storage, disk reads and writes, battery, temperature, fans and 
 
 macOS 13 or later, on an Apple Silicon Mac (M1 or later).
 
-1. Download `Braise-1.4.dmg` from the [Releases](https://github.com/bobmorane83/Braise/releases) page, open it and drag Braise to Applications.
+1. Download `Braise-1.5.dmg` from the [Releases](https://github.com/bobmorane83/Braise/releases) page, open it and drag Braise to Applications.
 2. Open Braise. The app is not notarized by Apple, so macOS blocks it the first time.
    Go to System Settings → Privacy & Security and click “Open Anyway”.
 

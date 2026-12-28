@@ -36,6 +36,18 @@ enum Density: Int, CaseIterable {
     static let samples = 60
 }
 
+/// Rythme du clignotement : durée d'un cycle complet, en secondes.
+enum Pace: Double, CaseIterable {
+    case slow = 2, normal = 1, fast = 0.5
+    var title: String {
+        switch self {
+        case .slow: return tr("Lent (2 s)", "Slow (2 s)")
+        case .normal: return tr("Normal (1 s)", "Normal (1 s)")
+        case .fast: return tr("Rapide (0,5 s)", "Fast (0.5 s)")
+        }
+    }
+}
+
 final class Config {
     let store: UserDefaults
     let available: Set<Metric>
@@ -136,6 +148,32 @@ final class Config {
             return first + on.filter { !first.contains($0) }
         }
         set { set(newValue.map(\.rawValue), "bubble.metrics") }
+    }
+    /// Attention : mesures dont le libellé et la valeur clignotent dans la barre, sous ou sur un seuil propre à chacune.
+    var alerts: [Metric] {
+        get {
+            let keys = store.stringArray(forKey: "alerts") ?? []
+            return Metric.allCases.filter { $0.hasPercent && available.contains($0) && keys.contains($0.rawValue) }
+        }
+        set { set(newValue.map(\.rawValue), "alerts") }
+    }
+    static let alertLevels = 0...100
+    /// Au départ : sous 20 % quand c'est le manque qui inquiète (batterie, Wi-Fi), sur 80 % sinon.
+    func alertAbove(_ m: Metric) -> Bool { store.object(forKey: "alert.above." + m.rawValue) as? Bool ?? !m.lowIsHot }
+    func alertLevel(_ m: Metric) -> Int {
+        (store.object(forKey: "alert.level." + m.rawValue) as? Int).map { min(Self.alertLevels.upperBound, max(Self.alertLevels.lowerBound, $0)) } ?? (alertAbove(m) ? 80 : 20)
+    }
+    func setAlertAbove(_ v: Bool, _ m: Metric) { set(v, "alert.above." + m.rawValue) }
+    func setAlertLevel(_ v: Int, _ m: Metric) { set(v, "alert.level." + m.rawValue) }
+    var alertPace: Pace {
+        get { Pace(rawValue: store.double(forKey: "alert.pace")) ?? .normal }
+        set { set(newValue.rawValue, "alert.pace") }
+    }
+    /// Compare le pourcentage affiché : 20 % n'est ni sous 20 %, ni sur 20 %.
+    func isAlert(_ m: Metric, _ r: Reading?) -> Bool {
+        guard let r, alerts.contains(m) else { return false }
+        let v = Int((r.raw * 100).rounded())
+        return alertAbove(m) ? v > alertLevel(m) : v < alertLevel(m)
     }
     static let compactGap = 9
     /// Écart réellement appliqué entre les infos.

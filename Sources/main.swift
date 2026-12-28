@@ -54,6 +54,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
     private var split: [Ember.Split] = []
     private var readings: [Metric: Reading] = [:]
     private var appsBusy = false
+    private var blinkTimer: Timer?, dim = false   // Attention : temps faible du clignotement
     private var anchor: Slot = .auto
     private var closed: (slot: Slot, time: TimeInterval)?
     private var picked: Metric?   // mesure détaillée dans le panneau ; nil = suit le mode automatique
@@ -339,8 +340,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
         bubble.show(bubbleRows(), config.bubble, x: pointer().x, bottom: hit.window.frame.minY, on: hit.screen)
     }
 
-    private func render() {
+    /// Le minuteur ne tourne que si une info de la barre passe son seuil.
+    private func blink() {
+        let alert = config.bar.contains { let m = $0.metric ?? auto.current; return config.isAlert(m, readings[m]) }
+        let half = config.alertPace.rawValue / 2
+        guard alert else {
+            blinkTimer?.invalidate()
+            (blinkTimer, dim) = (nil, false)
+            return
+        }
+        if let t = blinkTimer, t.timeInterval == half { return }
+        blinkTimer?.invalidate()
+        let t = Timer(timeInterval: half, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            self.dim.toggle()
+            self.render(barOnly: true)
+        }
+        t.tolerance = half * 0.1
+        RunLoop.main.add(t, forMode: .common)
+        blinkTimer = t
+    }
+
+    private func render(barOnly: Bool = false) {
         assign()
+        blink()
         var images: [NSImage] = [], tips: [String] = []
         let shared = config.compact && config.grouped, backdrop = config.background.flatMap(Ember.color(hex:))   // un seul fond pour tous
         for s in config.bar {
@@ -353,7 +376,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
                                   icon: config.icon(s, $0), compact: config.compact).size.width }.max() ?? 0
             // Le point de liaison garde sa place dès que l'option est active, même avant la première mesure.
             let link = config.link == .off ? nil : readings[m]?.link?.quality ?? .unknown
-            let img = Ember.pill(Ember.statusImage(m, history: history[m] ?? [], value: value, minWidth: room, split: split, parts: parts, count: config.columns, density: config.density, link: link, icon: config.icon(s, m), compact: config.compact),
+            let img = Ember.pill(Ember.statusImage(m, history: history[m] ?? [], value: value, minWidth: room, split: split, parts: parts, count: config.columns, density: config.density, link: link, icon: config.icon(s, m), compact: config.compact,
+                                                   dim: dim && config.isAlert(m, readings[m])),
                                  shared ? nil : backdrop)
             images.append(img)
             tips.append(m.title + tr(" : ", ": ") + value.replacingOccurrences(of: "\n", with: "  ") + (readings[m]?.link.map { tr(" · liaison ", " · link ") + $0.quality.title.lowercased() } ?? ""))
@@ -369,7 +393,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
             b.image = whole
             b.setAccessibilityLabel("Braise, " + tips.joined(separator: ", "))
         }
-        if popover.isShown { panel.update(readings: readings, history: history, split: split, density: config.density,
+        if popover.isShown, !barOnly { panel.update(readings: readings, history: history, split: split, density: config.density,
                                               tinted: Set(Metric.allCases.filter { config.parts(.metric($0)).contains(.tinted) }), shown: shown, auto: picked == nil) }
         if settingsOpen { settings?.update(readings: readings, history: history, split: split, auto: auto.current, images: images) }
     }
@@ -455,6 +479,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
         settings?.sync()
         NSApp.activate(ignoringOtherApps: true)
         settings?.window.makeKeyAndOrderFront(nil)
+        settings?.window.makeFirstResponder(nil)   // sinon macOS sélectionne le premier seuil
         schedule()
         render()
         tick()
@@ -902,8 +927,8 @@ extension AppDelegate {
         }
         then(1.5) {
             check("ajout à droite : \(positions().map(\.title).joined(separator: ", "))", positions() == self.config.bar)
-            for k in self.store.dictionaryRepresentation().keys where ["bar", "mode", "panel", "columns", "interval", "background", "gap", "density", "palette", "link", "compact", "dividers", "bubble", "bubble.metrics"].contains(k)
-                || k.hasPrefix("parts.") || k.hasPrefix("icon.") { self.store.removeObject(forKey: k) }
+            for k in self.store.dictionaryRepresentation().keys where ["bar", "mode", "panel", "columns", "interval", "background", "gap", "density", "palette", "link", "compact", "dividers", "bubble", "bubble.metrics", "alerts"].contains(k)
+                || k.hasPrefix("alert.") || k.hasPrefix("parts.") || k.hasPrefix("icon.") { self.store.removeObject(forKey: k) }
             self.apply()
             check("réglages d'une première installation", Set(self.items.keys) == [.auto] && self.config.background == nil)
             self.settings!.window.close()
@@ -1021,6 +1046,50 @@ extension AppDelegate {
         }
         then(0.5) { check("bulle : rien de coché, pas de bulle", self.bubble.rows.isEmpty && self.config.bubbleMetrics.isEmpty); self.settings!.chooseBubble(.off) }
         then(0.2) { check("bulle : arrêtée avec « Aucune »", self.hoverTimer == nil) }
+        // Attention : la mémoire, jamais à 1 % ni à 100 %, passe d'un côté ou de l'autre du seuil.
+        var frames: [Data] = [], flips: [Bool] = [], width: CGFloat = 0
+        func ram() -> NSImage { self.items[.metric(.ram)]!.button!.image! }
+        then(0.2) {
+            check("attention : arrêtée par défaut", self.config.alerts.isEmpty && self.config.alertLevel(.battery) == 20 && !self.config.alertAbove(.battery) && self.config.alertLevel(.cpu) == 80 && self.config.alertAbove(.cpu) && self.config.alertPace == .normal && self.blinkTimer == nil)
+            width = ram().size.width
+            check("attention : cases des pourcentages seulement", self.settings!.toggleAlert(.ram) && !self.settings!.toggleAlert(.band) && self.config.alerts == [.ram])
+            self.settings!.choosePace(.fast); self.settings!.setAlert(.ram, above: false, "1")
+            check("attention : sous 1 %, rien ne clignote", self.blinkTimer == nil && !self.dim)
+            var r = Reading(level: 0.2, raw: 0.196)
+            self.settings!.setAlert(.ram, above: false, "20")
+            let edge = self.config.isAlert(.ram, r)
+            r.raw = 0.194
+            check("attention : 20 % n'est pas sous 20 %, 19 % oui", !edge && self.config.isAlert(.ram, r) && !self.config.isAlert(.cpu, r))
+            self.settings!.setAlert(.ram, above: true, "80 %")
+            r.raw = 0.804
+            let top = self.config.isAlert(.ram, r)
+            r.raw = 0.806
+            check("attention : 80 % n'est pas sur 80 %, 81 % oui", !top && self.config.isAlert(.ram, r))
+            self.settings!.setAlert(.ram, above: true, "250")
+            check("attention : seuil limité à 100 %", self.config.alertLevel(.ram) == 100 && self.blinkTimer == nil)
+            self.settings!.setAlert(.ram, above: true, "abc")
+            check("attention : saisie invalide ignorée", self.config.alertLevel(.ram) == 100 && self.settings!.alertText(.ram) == "100%")
+            self.settings!.setAlert(.ram, above: false, "100")
+            check("attention : sous 100 %, clignote", self.blinkTimer?.timeInterval == 0.25)
+            self.settings!.setAlert(.ram, above: true, "1")
+            check("attention : sur 1 %, clignote, sans toucher aux autres", self.blinkTimer?.timeInterval == 0.25 && self.config.alertLevel(.cpu) == 80 && self.config.alertLevel(.battery) == 20)
+        }
+        for _ in 0..<12 { then(0.125) { flips.append(self.dim); frames.append(pngData(ram(), scale: 2)) } }
+        then(0.05) {
+            let turns = zip(flips, flips.dropFirst()).filter { $0 != $1 }.count
+            check("attention : \(turns) bascules en 1,5 s, largeur constante", (4...8).contains(turns) && ram().size.width == width)
+            let lit = zip(flips, frames).filter { !$0.0 }.map(\.1), off = zip(flips, frames).filter(\.0).map(\.1)
+            check("attention : l'image change", !lit.isEmpty && !off.isEmpty && Set(lit).isDisjoint(with: off))
+            for d in [false, true] {
+                self.dim = d
+                self.render()
+                shoot(self.settings!.window.contentView!, d ? "attention-faible" : "attention-fort")
+            }
+            self.settings!.choosePace(.slow)
+            check("attention : rythme changé", self.blinkTimer?.timeInterval == 1)
+            self.settings!.toggleAlert(.ram)
+            check("attention : décochée, tout s'arrête", self.blinkTimer == nil && !self.dim)
+        }
         then(0.5) {
             self.config.language = .fr
             check("retour au français", percent(0.5) == "50 %" && self.buildMenu().items.first?.title == "Réglages…")

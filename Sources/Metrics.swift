@@ -78,6 +78,8 @@ enum Metric: String, CaseIterable {
     /// Une valeur basse est mauvaise signe : les couleurs s'inversent.
     /// Mesures que la bulle sait détailler : une appli, ou le point d'accès pour le Wi-Fi.
     var hasBubble: Bool { hasApps || self == .wifi }
+    /// Mesures en pourcentage, que l'option Attention peut comparer au seuil.
+    var hasPercent: Bool { [.cpu, .gpu, .ram, .wifi, .disk, .battery].contains(self) }
     var lowIsHot: Bool { self == .battery || self == .wifi }
 }
 
