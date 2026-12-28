@@ -75,14 +75,7 @@ final class DetailView: NSView {
     private static let row: CGFloat = 30
     private var icons: [String: NSImage] = [:]
 
-    private func label(_ a: AppUsage) -> String {
-        if let s = a.split { return "↓ \(formatBytes(s.down))  ↑ \(formatBytes(s.up))" }
-        switch metric {
-        case .ram: return formatBytes(a.value)
-        case .net, .band, .io: return formatValue(metric, a.value)
-        default: return decimal(a.value * 100) + tr(" %", "%")
-        }
-    }
+    private func label(_ a: AppUsage) -> String { a.text(metric) }
     private func updateAccessibility() {
         setAccessibilityElement(true)
         setAccessibilityRole(.staticText)

@@ -55,7 +55,7 @@ final class Preview: NSView {
     private var order: [Slot] = [], images: [Slot: NSImage] = [:]
     private var held: (slot: Slot, grab: CGFloat, x: CGFloat)?   // valeur tenue, point de prise, pointeur
     private(set) var gap: CGFloat = 16
-    private var shared = false, backdrop: NSColor?   // mode compact : un seul fond
+    private var shared = false, dividers = true, backdrop: NSColor?   // mode compact : un seul fond
     var onReorder: (([Slot]) -> Void)?
 
     private var drawn: CGFloat { order.reduce(-gap) { $0 + (images[$1]?.size.width ?? 0) + gap } }
@@ -63,9 +63,9 @@ final class Preview: NSView {
     var total: CGFloat { drawn + 2 * edge + max(CGFloat(Config.systemGap), gap) }   // avec les marges de macOS
     private var scale: CGFloat { min(1, (bounds.width - 24) / max(1, drawn + 2 * edge)) }
 
-    func show(_ slots: [Slot], _ imgs: [NSImage], gap: CGFloat, shared: Bool, backdrop: NSColor?) {
+    func show(_ slots: [Slot], _ imgs: [NSImage], gap: CGFloat, shared: Bool, dividers: Bool, backdrop: NSColor?) {
         self.gap = gap
-        (self.shared, self.backdrop) = (shared, backdrop)
+        (self.shared, self.dividers, self.backdrop) = (shared, dividers, backdrop)
         images = Dictionary(uniqueKeysWithValues: zip(slots, imgs))
         // Pendant un déplacement, les valeurs continuent de vivre mais l'ordre reste celui de la souris.
         if held == nil || Set(order) != Set(slots) { order = slots; held = nil }
@@ -93,7 +93,7 @@ final class Preview: NSView {
         }
         let look = shared ? backdrop.flatMap(Ember.look(on:)) : nil
         (look ?? NSAppearance(named: .darkAqua)!).performAsCurrentDrawingAppearance {
-            if shared { for f in frames().dropLast() { Ember.divider(x: f.frame.maxX + gap * scale / 2, midY: bounds.midY) } }
+            if shared, dividers { for f in frames().dropLast() { Ember.divider(x: f.frame.maxX + gap * scale / 2, midY: bounds.midY) } }
             for (s, f) in frames() {
                 guard s == held?.slot else { images[s]?.draw(in: f); continue }
                 // Emplacement où la valeur se posera.
@@ -162,9 +162,10 @@ final class SettingsController: NSObject, NSWindowDelegate {
     private let hint = NSTextField(labelWithString: "")
     private let rate = NSPopUpButton(), graphWidth = NSPopUpButton(), density = NSPopUpButton()
     private let backdrop = NSPopUpButton(), well = NSColorWell()
-    private let palette = NSPopUpButton(), calm = NSColorWell(), busy = NSColorWell(), link = NSPopUpButton(), language = NSPopUpButton()
+    private let palette = NSPopUpButton(), calm = NSColorWell(), busy = NSColorWell(), link = NSPopUpButton(), language = NSPopUpButton(), bubble = NSPopUpButton()
     private let spacing = NSSlider(), spacingValue = NSTextField(labelWithString: "")
-    private let login = EmberCheck(tr("Ouvrir au démarrage", "Open at login")), compact = EmberCheck(tr("Mode compact", "Compact mode"))
+    private lazy var dividersLabel = text(tr("Séparateur", "Divider"), 13)
+    private let login = EmberCheck(tr("Ouvrir au démarrage", "Open at login")), compact = EmberCheck(tr("Mode compact", "Compact mode")), dividers = EmberCheck(tr("Séparateur", "Divider"))
     private static let width: CGFloat = 764
 
     init(_ c: Config) {
@@ -341,17 +342,23 @@ final class SettingsController: NSObject, NSWindowDelegate {
         language.toolTip = tr("« Automatique » suit la langue du Mac.", "“Automatic” follows your Mac’s language.")
         put(language, in: general, 152, 146, 140, 26)
         compact.onToggle = { [unowned self] on in self.config.compact = on }
-        compact.toolTip = tr("Un seul fond pour toutes les infos, débits abrégés (« 12 M » pour 12 Mo/s) et bande passante sans libellé.",
-                             "A single background for all items, short speeds (“12 M” for 12 MB/s) and no bandwidth label.")
+        compact.toolTip = tr("Un seul fond pour toutes les infos et débits abrégés (« 12 M » pour 12 Mo/s).",
+                             "A single background for all items and short speeds (“12 M” for 12 MB/s).")
         put(compact, in: general, 429, 146, 26, 26)
-        put(text(tr("Mode compact", "Compact mode"), 13), in: general, 460, 150, 200, 18)
+        put(text(tr("Mode compact", "Compact mode"), 13), in: general, 460, 150, 108, 18)
+        dividers.onToggle = { [unowned self] on in self.config.dividers = on }
+        dividers.toolTip = tr("Trait fin entre les infos, en mode compact", "Thin line between items, in compact mode")
+        put(dividers, in: general, 573, 146, 26, 26)
+        put(dividersLabel, in: general, 604, 150, 112, 18)
+        put(text(tr("Bulle au survol", "Hover bubble"), 13), in: general, 14, 184, 130, 18)
+        bubble.addItems(withTitles: BubbleStyle.allCases.map(\.title))
+        bubble.target = self; bubble.action = #selector(bubbleChanged)
+        bubble.toolTip = tr("Appli la plus gourmande de chaque catégorie, quand la souris reste sur la barre. Choisis comment montrer les catégories.",
+                            "Top app in each category when the pointer rests on the menu bar. Choose how categories are shown.")
+        put(bubble, in: general, 152, 180, 140, 26)
         login.onToggle = { [unowned self] on in self.setLogin(on) }
-        put(login, in: general, 9, 180, 26, 26)
-        put(text(tr("Ouvrir au démarrage du Mac", "Open at login"), 13), in: general, 40, 184, 240, 18)
-        let everything = NSButton(title: tr("Tout afficher", "Show all"), target: self, action: #selector(showAll))
-        let reset = NSButton(title: tr("Par défaut", "Defaults"), target: self, action: #selector(resetAll))
-        put(reset, in: general, inner - 236, 179, 104, 28)
-        put(everything, in: general, inner - 130, 179, 118, 28)
+        put(login, in: general, 429, 180, 26, 26)
+        put(text(tr("Ouvrir au démarrage du Mac", "Open at login"), 13), in: general, 460, 184, 240, 18)
         y += 218 + 18
 
         page.frame = NSRect(x: 0, y: 0, width: Self.width, height: y)
@@ -391,7 +398,7 @@ final class SettingsController: NSObject, NSWindowDelegate {
             for (p, c) in r.parts {
                 c.state = parts.contains(p) ? .on : .off
                 if p == .tinted {   // vaut aussi pour la tuile du panneau
-                    let tile = r.slot.metric.map(panel.contains) == true
+                    let tile = r.slot.metric.map { panel.contains($0) && $0 != .disk && $0 != .battery } == true   // ces deux tuiles sont des jauges
                     c.isEnabled = config.has(r.slot) && (tile || on && (parts.contains(.value) || symbol == "wifi" && parts.contains(.label)))
                     c.toolTip = r.slot == .metric(.band) ? tr("Colore les nombres selon le débit ; les flèches restent bleue et orange", "Colors the numbers by speed; the arrows stay blue and orange")
                         : tr("Colore les chiffres selon leur niveau, avec le thème des graphes", "Colors the numbers by level, using the graph theme")
@@ -415,7 +422,11 @@ final class SettingsController: NSObject, NSWindowDelegate {
         if Int(spacing.doubleValue.rounded()) != config.gap { spacing.doubleValue = Double(config.gap) }
         spacingValue.stringValue = "\(config.spacing) pt"
         compact.state = config.compact ? .on : .off
-        spacing.isEnabled = !config.compact   // l'écart compact est fixe
+        bubble.selectItem(at: BubbleStyle.allCases.firstIndex(of: config.bubble) ?? 0)
+        dividers.state = config.dividers ? .on : .off
+        dividers.isEnabled = config.compact && config.grouped
+        dividersLabel.textColor = config.compact && config.grouped ? .labelColor : .tertiaryLabelColor
+        spacing.isEnabled = !(config.compact && config.grouped)   // l'écart compact est fixe
         if let h = config.background {
             backdrop.selectItem(at: (Ember.backgrounds.firstIndex { $0.hex == h } ?? Ember.backgrounds.count) + 1)
             if Ember.hex(well.color) != h, let c = Ember.color(hex: h) { well.color = c }
@@ -444,7 +455,7 @@ final class SettingsController: NSObject, NSWindowDelegate {
                               range: NSRange(location: 0, length: line.length))
             r.value.attributedStringValue = line
         }
-        preview.show(config.bar, images, gap: CGFloat(config.spacing), shared: config.compact && config.grouped, backdrop: config.background.flatMap(Ember.color(hex:)))
+        preview.show(config.bar, images, gap: CGFloat(config.spacing), shared: config.compact && config.grouped, dividers: config.dividers, backdrop: config.background.flatMap(Ember.color(hex:)))
         let room = NSScreen.main.map { $0.auxiliaryTopRightArea?.width ?? $0.frame.width / 2 } ?? 700
         let wide = preview.total > room * 0.6
         hint.stringValue = tr("Place occupée dans la barre : \(Int(preview.total)) points.", "Space used in the menu bar: \(Int(preview.total)) points.")
@@ -455,6 +466,9 @@ final class SettingsController: NSObject, NSWindowDelegate {
 
     @objc private func rateChanged() { config.interval = [1.0, 2.0, 5.0][rate.indexOfSelectedItem] }
     @objc private func languageChanged() { config.language = Language.allCases[language.indexOfSelectedItem] }
+    @objc private func bubbleChanged() { config.bubble = BubbleStyle.allCases[bubble.indexOfSelectedItem] }
+    func chooseBubble(_ b: BubbleStyle) { bubble.selectItem(withTitle: b.title); bubble.sendAction(bubble.action, to: bubble.target) }
+    func toggleDividers() { dividers.performClick(nil) }
     func toggleCompact() { compact.performClick(nil) }
     func chooseLanguage(_ l: Language) { language.selectItem(withTitle: l.title); language.sendAction(language.action, to: language.target) }
     @objc private func linkChanged() { config.link = LinkMode.allCases[link.indexOfSelectedItem] }
@@ -492,8 +506,6 @@ final class SettingsController: NSObject, NSWindowDelegate {
         backdrop.selectItem(withTitle: title)
         backdrop.sendAction(backdrop.action, to: backdrop.target)
     }
-    @objc func showAll() { config.showEverything() }
-    @objc func resetAll() { config.reset() }
     private func setLogin(_ on: Bool) {
         do { if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() } }
         catch {

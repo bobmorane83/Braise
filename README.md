@@ -18,14 +18,14 @@ Wi-Fi reception, storage, disk reads and writes, battery, temperature, fans and 
   link quality dot (Wi-Fi signal or Internet), icon background color,
   spacing between items (below 16 points, they merge into a single icon), compact mode (one shared background
   and shorter texts, to save room in the menu bar), language
-  (English, French or your Mac's language), and open at login.
+  (English, French or your Mac's language), hover bubble (top app in each category), and open at login.
   If macOS hides the icons for lack of room, opening the app again goes straight to Settings.
 
 ## Install
 
 macOS 13 or later, on an Apple Silicon Mac (M1 or later).
 
-1. Download `Braise-1.2.dmg` from the [Releases](https://github.com/bobmorane83/Braise/releases) page, open it and drag Braise to Applications.
+1. Download `Braise-1.3.dmg` from the [Releases](https://github.com/bobmorane83/Braise/releases) page, open it and drag Braise to Applications.
 2. Open Braise. The app is not notarized by Apple, so macOS blocks it the first time.
    Go to System Settings → Privacy & Security and click “Open Anyway”.
 

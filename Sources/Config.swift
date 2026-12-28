@@ -118,26 +118,21 @@ final class Config {
         get { store.bool(forKey: "compact") }
         set { set(newValue, "compact") }
     }
+    /// Mode compact : trait fin entre les infos.
+    var dividers: Bool {
+        get { store.object(forKey: "dividers") as? Bool ?? true }
+        set { set(newValue, "dividers") }
+    }
+    var bubble: BubbleStyle {
+        get { store.string(forKey: "bubble").flatMap(BubbleStyle.init) ?? .both }
+        set { set(newValue.rawValue, "bubble") }
+    }
     static let compactGap = 9
     /// Écart réellement appliqué entre les infos.
     var spacing: Int { compact && grouped ? Self.compactGap : gap }
-    /// Éléments affichés dans la barre : en compact, les flèches de la bande passante se passent de libellé.
-    func shownParts(_ s: Slot) -> Parts {
-        let p = parts(s)
-        return compact && s == .metric(.band) && p.contains(.value) ? p.subtracting(.label) : p
-    }
     /// Fond des icônes, en RRVVBBAA ; nil = aucun.
     var background: String? {
         get { store.string(forKey: "background") }
         set { set(newValue, "background") }
-    }
-    func showEverything() {
-        store.set(Metric.allCases.map(\.rawValue), forKey: "panel")
-        let now = bar.filter { $0 != .auto }   // garde l'ordre déjà choisi
-        bar = now + Slot.all.filter { $0 != .auto && has($0) && !now.contains($0) }
-    }
-    func reset() {
-        for k in ["bar", "mode", "panel", "columns", "interval", "background", "gap", "density", "palette", "link", "compact"] + Slot.all.flatMap({ ["parts." + $0.key, "icon." + $0.key] }) { store.removeObject(forKey: k) }
-        onChange?()
     }
 }

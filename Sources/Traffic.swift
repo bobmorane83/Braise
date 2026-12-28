@@ -8,6 +8,7 @@ final class AppTraffic {
     private var totals: [String: [UInt64]] = [:]   // chemin de l'app → [reçu, envoyé]
     private var since: Date
     private var seen: [String: [UInt64]] = [:], owners: [String: String] = [:]   // clé : « nom.pid »
+    private var burst: [String: Double] = [:], bursts: [(volumes: [String: Double], seconds: Double)] = [], burstAt: TimeInterval = 0   // débits récents
     private var round = 0, rest = "", savedAt: TimeInterval = 0
     private var pid: pid_t = 0, reader: DispatchSourceRead?, watcher: DispatchSourceProcess?, stopped = false
 
@@ -37,7 +38,7 @@ final class AppTraffic {
         argv.forEach { free($0) }
         posix_spawnattr_destroy(&how)
         guard failed == 0 else { close(master); close(slave); return retry() }
-        (seen, round, rest, pid) = ([:], 0, "", child)
+        (seen, round, rest, pid, bursts) = ([:], 0, "", child, [])
         let source = DispatchSource.makeReadSource(fileDescriptor: master, queue: queue)
         source.setEventHandler { [weak self] in
             var buf = [UInt8](repeating: 0, count: 65536)
@@ -77,7 +78,7 @@ final class AppTraffic {
     private func feed(_ line: String) {
         let f = line.components(separatedBy: ",")
         guard f.count >= 4 else { return }
-        if f[1] == "bytes_in" { round += 1; return }
+        if f[1] == "bytes_in" { round += 1; closeBurst(); return }
         guard let i = UInt64(f[f.count - 3]), let o = UInt64(f[f.count - 2]) else { return }
         let who = f[..<(f.count - 3)].joined(separator: ","), old = seen[who]
         seen[who] = [i, o]
@@ -87,6 +88,22 @@ final class AppTraffic {
         guard d + u > 0 else { return }
         let path = owner(who), t = totals[path] ?? [0, 0]
         totals[path] = [t[0] &+ d, t[1] &+ u]
+        burst[path, default: 0] += Double(d) + Double(u)
+    }
+    private func closeBurst() {
+        let now = ProcessInfo.processInfo.systemUptime
+        if round > 2 { bursts = (bursts + [(burst, now - burstAt)]).suffix(3) }   // moyenne sur 6 secondes environ
+        (burst, burstAt) = ([:], now)
+    }
+    /// Débits du moment.
+    func rates(count: Int) -> [AppUsage] {
+        queue.sync {
+            let time = bursts.reduce(0) { $0 + $1.seconds }
+            guard time > 0 else { return [] }
+            var sum: [String: Double] = [:]
+            for b in bursts { sum.merge(b.volumes, uniquingKeysWith: +) }
+            return sum.sorted { ($0.value, $0.key) > ($1.value, $1.key) }.prefix(count).map { AppUsage(name: AppSampler.title($0.key), path: $0.key, value: $0.value / time) }
+        }
     }
     private func owner(_ who: String) -> String {
         if let p = owners[who] { return p }

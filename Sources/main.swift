@@ -42,7 +42,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
     private let system: SystemSampler
     private let traffic: AppTraffic
     private let networks = Networks()
-    private let apps = AppSampler()
+    private let apps = AppSampler(), tipApps = AppSampler()
+    private lazy var bubble = Bubble()
+    private var hoverTimer: Timer?, over: (slots: [Slot], since: TimeInterval)?, lastPoint = NSPoint.zero
+    private var tops: [Metric: [AppUsage]] = [:], topsAt: TimeInterval = 0   // applis citées dans la bulle
     private let sysQueue = DispatchQueue(label: "braise.system", qos: .utility)
     private let appQueue = DispatchQueue(label: "braise.apps", qos: .utility)
     private var timer: Timer?
@@ -118,6 +121,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
         while pool.count < wanted.count { pool.append(makeItem("Braise-\(pool.count + 1)")) }
         // Les icônes neuves n'ont leur place définitive qu'un instant plus tard.
         for t in [0.2, 0.8] { DispatchQueue.main.asyncAfter(deadline: .now() + t) { [weak self] in self?.render() } }
+        watchPointer()
         panel.layout(config.panel)
         popover.contentSize = panel.size
         settings?.sync()
@@ -157,6 +161,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
             let r = self.system.sample(wanted)
             DispatchQueue.main.async { self.receive(r) }
         }
+        refreshTops()
         if popover.isShown { refreshApps() }
         if popover.isShown, shown == .wifi { networks.scan(); showNetworks() }
     }
@@ -267,6 +272,72 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
         }
     }
 
+    /// Appli la plus gourmande de chaque catégorie de la barre, pour la bulle. Toutes les 5 secondes : lu au survol seulement.
+    private func refreshTops(now force: Bool = false) {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard config.bubble != .off, force || now - topsAt > 4.5 else { return }
+        topsAt = now
+        let wanted = Set(config.bar.map { $0.metric ?? auto.current }).filter(\.hasApps)
+        appQueue.async {
+            var out: [Metric: [AppUsage]] = [:]
+            for m in wanted {
+                switch m {
+                case .net: out[m] = self.traffic.top(count: 1).apps
+                case .band: out[m] = self.traffic.rates(count: 1)
+                default: out[m] = self.tipApps.top(m, count: 1)
+                }
+            }
+            DispatchQueue.main.async { self.tops = out }
+        }
+    }
+    private func bubbleRows(_ slots: [Slot]) -> [Bubble.Row] {
+        slots.compactMap { s in
+            let m = s.metric ?? auto.current
+            guard let a = tops[m]?.first else { return nil }
+            return Bubble.Row(title: m.title, symbol: config.icon(s, m) ?? m.icons[0].symbol, app: a, value: a.text(m))
+        }
+    }
+
+    /// Valeurs sous le pointeur : toutes celles de l'icône groupée, ou la seule de l'icône survolée.
+    private func hovered() -> (slots: [Slot], window: NSWindow, screen: NSRect)? {
+        let p = pointer()
+        for (slots, item) in items.map({ ([$0.key], $0.value) }) + (group.map { [(config.bar, $0)] } ?? []) {
+            // Tout en haut de l'écran, le pointeur est juste au-dessus de la fenêtre.
+            if let w = item.button?.window, w.occlusionState.contains(.visible), let s = w.screen, w.frame.insetBy(dx: 0, dy: -2).contains(p) { return (slots, w, s.frame) }
+        }
+        return nil
+    }
+    /// macOS dessine lui-même les icônes de la barre et ne signale pas toujours le survol : on suit donc la position du pointeur.
+    private func watchPointer() {
+        guard config.bubble != .off else {
+            hoverTimer?.invalidate()
+            (hoverTimer, over) = (nil, nil)
+            return bubble.hide()
+        }
+        guard hoverTimer == nil else { return }
+        let t = Timer(timeInterval: 0.15, repeats: true) { [weak self] _ in self?.trackPointer() }
+        t.tolerance = 0.05
+        RunLoop.main.add(t, forMode: .common)
+        hoverTimer = t
+    }
+    private func trackPointer() {
+        let p = pointer()
+        if p == lastPoint, over == nil { return }   // immobile ailleurs : rien à faire
+        lastPoint = p
+        // Ni pendant un clic, ni avec le panneau ou le menu.
+        let menu = (Array(items.values) + [group].compactMap { $0 }).contains { $0.menu != nil }
+        guard NSEvent.pressedMouseButtons == 0, !popover.isShown, !menu, let hit = hovered() else {
+            over = nil
+            return bubble.hide()
+        }
+        let now = ProcessInfo.processInfo.systemUptime
+        if over?.slots != hit.slots { over = (hit.slots, now); bubble.hide() }
+        if now - over!.since >= 0.4 { showBubble(hit) }
+    }
+    private func showBubble(_ hit: (slots: [Slot], window: NSWindow, screen: NSRect)) {
+        bubble.show(bubbleRows(hit.slots), config.bubble, x: pointer().x, bottom: hit.window.frame.minY, on: hit.screen)
+    }
+
     private func render() {
         assign()
         var images: [NSImage] = [], tips: [String] = []
@@ -274,7 +345,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
         for s in config.bar {
             let m = s.metric ?? auto.current
             let value = readings[m].map { $0.display(m) } ?? "–"
-            let parts = config.shownParts(s)
+            let parts = config.parts(s)
             // Automatique : la place de la plus large des mesures possibles, pour ne pas bouger en changeant de mesure.
             let room = s != .auto ? 0 : AutoPicker.watched.map {
                 Ember.statusImage($0, history: [], value: "", parts: parts, count: config.columns, density: config.density,
@@ -288,15 +359,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
             // macOS centre l'image : la place en plus se répartit de chaque côté.
             items[s]?.length = config.gap > Config.systemGap ? img.size.width + CGFloat(config.gap) : NSStatusItem.variableLength
             items[s]?.button?.image = img
-            items[s]?.button?.toolTip = tips.last
             items[s]?.button?.setAccessibilityLabel("Braise, \(m.title) \(value)")
         }
         if let b = group?.button {
-            let row = Ember.row(images, gap: CGFloat(config.spacing), dividers: shared)
+            let row = Ember.row(images, gap: CGFloat(config.spacing), dividers: shared && config.dividers)
             let whole = shared ? Ember.pill(row.image, backdrop) : row.image, edge = (whole.size.width - row.image.size.width) / 2
             segments = zip(config.bar, row.frames).map { ($0, $1.offsetBy(dx: edge, dy: 0)) }
             b.image = whole
-            b.toolTip = tips.joined(separator: "\n")
             b.setAccessibilityLabel("Braise, " + tips.joined(separator: ", "))
         }
         if popover.isShown { panel.update(readings: readings, history: history, split: split, density: config.density,
@@ -333,6 +402,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
 
     @objc private func clicked(_ sender: NSStatusBarButton) {
         clicks += 1
+        bubble.hide()
+        over = nil
         let e = NSApp.currentEvent
         let slot: Slot, item: NSStatusItem, area: NSRect
         if let g = group, g.button === sender {
@@ -537,7 +608,8 @@ extension AppDelegate {
             let n = self.panel.tileCount
             self.settings!.togglePanel(.gpu)
             check("tuile retirée du panneau", self.panel.tileCount == n - 1)
-            self.settings!.showAll()
+            self.store.removeObject(forKey: "panel")
+            self.config.bar = self.config.bar.filter { $0 != .auto } + Slot.all.filter { $0 != .auto && self.config.has($0) && !self.config.bar.contains($0) }
         }
         then(2.5) {
             let l = self.readings[.band]?.link
@@ -731,13 +803,40 @@ extension AppDelegate {
             let loose = self.group!.button!.image!.size.width
             self.settings!.toggleCompact()
             let tightW = self.group!.button!.image!.size.width
-            check("mode compact : \(Int(loose)) → \(Int(tightW)) points", self.config.compact && tightW < loose - 40 && self.segments.count == 3)
+            check("mode compact : \(Int(loose)) → \(Int(tightW)) points", self.config.compact && tightW < loose - 25 && self.segments.count == 3)
             check("mode compact : zones de clic dans l'ordre", zip(self.segments, self.segments.dropFirst()).allSatisfy { $0.frame.maxX < $1.frame.minX }
                   && self.segments[0].frame.minX >= 8 && self.segments[2].frame.maxX <= tightW - 8)
             check("débits abrégés", Metric.abridged("↓ 12 Mo/s\n↑ 676 o/s") == "↓ 12 M\n↑ 676 o" && Metric.abridged("1.8 MB/s") == "1.8 M" && Metric.abridged("38 %") == "38 %")
             check("largeur constante en compact", Metric.allCases.allSatisfy { m in Set(["–", m.widest, formatValue(m, 1), "123456789 W"].map {
                 Ember.statusImage(m, history: [], value: $0, compact: true).size.width }).count == 1 })
             shoot(self.settings!.window.contentView!, "reglages-compact")
+            // Chaque réglage de chaque valeur doit se voir dans la barre, compact ou non.
+            var dead: [String] = []
+            let kept = self.config.bar
+            for m in Metric.allCases where self.config.available.contains(m) {
+                let s = Slot.metric(m), parts = self.config.parts(s), icon = self.store.string(forKey: "icon." + s.key)
+                self.config.bar = [s, .metric(m == .cpu ? .ram : .cpu)]
+                self.config.setParts(.all, s)
+                func bar() -> Data { pngData(self.group!.button!.image!) }
+                for on in [true, false] {
+                    self.config.gap = 4; self.config.compact = on
+                    self.config.setIcon("", s)
+                    let text = bar()
+                    for p in [Parts.label, .columns, .value] { self.config.setParts(Parts.all.subtracting(p), s); if bar() == text { dead.append("\(m.title) \(p.rawValue) \(on)") } }
+                    self.config.setParts(.all, s)
+                    for i in m.icons { self.config.setIcon(i.symbol, s); if bar() == text { dead.append("\(m.title) \(i.name) \(on)") } }
+                }
+                self.config.compact = true
+                self.store.set(icon, forKey: "icon." + s.key)
+                self.config.setParts(parts, s)
+            }
+            self.config.bar = kept
+            check("chaque libellé, icône, graphe et valeur a un effet \(dead)", dead.isEmpty)
+            let lined = pngData(self.group!.button!.image!)
+            self.settings!.toggleDividers()
+            check("compact sans séparateur : même largeur, traits retirés", !self.config.dividers && self.group!.button!.image!.size.width == tightW && pngData(self.group!.button!.image!) != lined)
+            shoot(self.settings!.window.contentView!, "reglages-compact-sans")
+            self.settings!.toggleDividers()
             self.settings!.toggleCompact()
             check("séparation 4 : une icône groupée", self.group != nil && self.items.isEmpty && self.segments.count == 3
                   && self.group!.button!.image!.size.width == self.segments.reduce(CGFloat(sum * 4)) { $0 + $1.frame.width })
@@ -772,7 +871,7 @@ extension AppDelegate {
             then(0.8) {
                 let b = self.group!.button!, inset = (b.bounds.width - b.image!.size.width) / 2
                 let at = b.convert(NSPoint(x: self.segments[k].frame.midX + inset, y: b.bounds.midY), to: nil)
-                self.pointer = { b.window!.convertPoint(toScreen: at) }
+                self.pointer = { b.window?.convertPoint(toScreen: at) ?? .zero }
                 let center = b.convert(NSPoint(x: b.bounds.midX, y: b.bounds.midY), to: nil)
                 for t in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
                     NSApp.postEvent(NSEvent.mouseEvent(with: t, location: center, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
@@ -802,8 +901,10 @@ extension AppDelegate {
         }
         then(1.5) {
             check("ajout à droite : \(positions().map(\.title).joined(separator: ", "))", positions() == self.config.bar)
-            self.settings!.resetAll()
-            check("retour aux réglages par défaut", Set(self.items.keys) == [.auto] && self.config.background == nil)
+            for k in self.store.dictionaryRepresentation().keys where ["bar", "mode", "panel", "columns", "interval", "background", "gap", "density", "palette", "link", "compact", "dividers", "bubble"].contains(k)
+                || k.hasPrefix("parts.") || k.hasPrefix("icon.") { self.store.removeObject(forKey: k) }
+            self.apply()
+            check("réglages d'une première installation", Set(self.items.keys) == [.auto] && self.config.background == nil)
             self.settings!.window.close()
         }
         // Textes de la fenêtre de réglages : libellés, listes, info-bulles et accessibilité.
@@ -874,6 +975,41 @@ extension AppDelegate {
             then(0.8) { self.panel.press(m) }
             then(m.hasApps ? 2.5 : 0.8) { shoot(self.panel.view, "english-\(m.rawValue)") }
         }
+        then(0.5) {
+            self.popover.close()
+            self.config.bar = [.metric(.cpu), .metric(.ram), .metric(.band), .metric(.disk)]
+            self.config.compact = true
+            check("bulle : nom et icône par défaut", self.config.bubble == .both && self.hoverTimer != nil)
+            self.refreshTops(now: true)
+        }
+        func point(_ b: NSStatusBarButton) { let f = b.window!.frame, p = NSPoint(x: f.midX, y: f.midY); self.pointer = { p } }
+        then(2) { self.refreshTops(now: true) }
+        then(0.7) { point(self.group!.button!) }
+        for style in [BubbleStyle.both, .name, .icon] {
+            then(0.2) { self.settings!.chooseBubble(style) }
+            then(1) {
+                let f = self.bubble.frame, w = self.group!.button!.window!, rows = self.bubble.rows
+                check("bulle \(style.title), \(Int(f.width))×\(Int(f.height)) : \(rows.map { "\($0.title) → \($0.app.name) \($0.value)" })",
+                      rows.count == self.tops.values.filter { !$0.isEmpty }.count && rows.prefix(2).map(\.title) == ["Processor", "Memory"] && !rows.contains { $0.title == "Storage" }
+                      && self.config.bubble == style && f.maxY <= w.frame.minY && w.screen!.frame.contains(f))
+                shoot(self.bubble.view, "bulle-\(style.rawValue)")
+            }
+        }
+        then(0.2) { self.group!.button!.performClick(nil) }
+        then(0.8) { check("bulle : fermée par le panneau", self.popover.isShown && self.bubble.rows.isEmpty); self.popover.close() }
+        then(1.2) {
+            check("bulle : attend que la souris bouge", self.bubble.rows.isEmpty)
+            let p = self.pointer(); self.pointer = { NSPoint(x: p.x + 2, y: p.y) }
+        }
+        then(1) { check("bulle : revient ensuite", !self.bubble.rows.isEmpty); self.pointer = { NSPoint(x: 300, y: 300) } }
+        then(0.6) {
+            check("bulle : fermée en quittant la barre", self.bubble.rows.isEmpty)
+            self.config.gap = 16; self.config.compact = false
+        }
+        then(1.2) { point(self.items[.metric(.ram)]!.button!) }
+        then(1) { check("bulle, icônes séparées : la mesure survolée", self.bubble.rows.map(\.title) == ["Memory"]); point(self.items[.metric(.disk)]!.button!) }
+        then(1) { check("bulle : rien pour le stockage", self.bubble.rows.isEmpty); self.settings!.chooseBubble(.off) }
+        then(0.2) { check("bulle : arrêtée avec « Aucune »", self.hoverTimer == nil) }
         then(0.5) {
             self.config.language = .fr
             check("retour au français", percent(0.5) == "50 %" && self.buildMenu().items.first?.title == "Réglages…")

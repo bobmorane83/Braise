@@ -4,9 +4,17 @@ import IOKit
 struct AppUsage {
     let name: String, path: String, value: Double
     var split: (down: Double, up: Double)?   // volumes consommés, fiche Données
+    func text(_ m: Metric) -> String {
+        if let s = split { return "↓ \(formatBytes(s.down))  ↑ \(formatBytes(s.up))" }
+        switch m {
+        case .ram: return formatBytes(value)
+        case .net, .band, .io: return formatValue(m, value)
+        default: return decimal(value * 100) + tr(" %", "%")
+        }
+    }
 }
 
-/// Répartition par application. N'est sollicité que lorsque le panneau est ouvert.
+/// Répartition par application. Une instance par usage : panneau ouvert, et bulle au survol.
 final class AppSampler {
     private var last: [Metric: (time: TimeInterval, counters: [pid_t: Double])] = [:]
     private var paths: [pid_t: String] = [:]
