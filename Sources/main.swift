@@ -141,49 +141,74 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
         panel.points.show(networks.list, access: networks.access, searched: networks.searched, joining: networks.joining)
     }
 
-    /// Rejoint le point d'accès choisi ; demande le mot de passe s'il n'est pas déjà retenu.
-    private func join(_ ap: AccessPoint, retry: Bool = false) {
+    /// Mot de passe retenu par Braise, puis celui du Mac (accord d'un administrateur, une fois par réseau), puis question.
+    /// CoreWLAN et `networksetup` refusent tous deux de rejoindre un réseau connu sans qu'on leur donne le mot de passe.
+    private enum JoinStep { case saved, retry, mac, ask(failed: Bool) }
+
+    private func tell(_ title: String, _ text: String) {
+        let a = NSAlert()
+        a.messageText = title
+        a.informativeText = text
+        NSApp.activate(ignoringOtherApps: true)
+        a.runModal()
+    }
+
+    private func join(_ ap: AccessPoint, _ step: JoinStep = .saved) {
         guard !ap.current, networks.joining == nil else { return }
-        func tell(_ title: String, _ text: String) {
-            let a = NSAlert()
-            a.messageText = title
-            a.informativeText = text
-            NSApp.activate(ignoringOtherApps: true)
-            a.runModal()
-        }
         if networks.isEnterprise(ap.id) {
             return tell("« \(ap.name) » est un réseau d'entreprise", "Il demande un identifiant : rejoins-le depuis Réglages Système → Wi-Fi.")
         }
-        var password: String?, keep = false
-        if ap.secured {
-            password = retry ? nil : Networks.password(ap.name)
-            if password == nil {
-                let a = NSAlert(), field = NSSecureTextField(frame: NSRect(x: 0, y: 28, width: 260, height: 24))
-                let box = NSButton(checkboxWithTitle: "Retenir dans le trousseau", target: nil, action: nil), form = NSView(frame: NSRect(x: 0, y: 0, width: 260, height: 54))
-                box.frame = NSRect(x: 0, y: 0, width: 260, height: 20)
-                box.state = .on
-                form.addSubview(field); form.addSubview(box)
-                a.messageText = retry ? "Connexion impossible à « \(ap.name) »" : "Mot de passe de « \(ap.name) »"
-                a.informativeText = (retry ? "Vérifie le mot de passe. " : "") + "Point d'accès \(ap.band), canal \(ap.channel)."
-                a.accessoryView = form
-                a.addButton(withTitle: "Se connecter")
-                a.addButton(withTitle: "Annuler")
-                a.window.initialFirstResponder = field
-                NSApp.activate(ignoringOtherApps: true)
-                guard a.runModal() == .alertFirstButtonReturn, !field.stringValue.isEmpty else { return }
-                password = field.stringValue
-                keep = box.state == .on
+        guard ap.secured else { return connect(ap, nil, orElse: nil) }
+        switch step {
+        case .saved:
+            if let p = Networks.password(ap.name) { connect(ap, p, orElse: .retry) } else { join(ap, .mac) }
+        case .retry:   // un raté passager (partage de connexion en veille, par exemple) ne doit pas relancer la demande d'administrateur
+            connect(ap, Networks.password(ap.name), orElse: .ask(failed: true))
+        case .mac:
+            guard Networks.known(ap.name) else { return join(ap, .ask(failed: false)) }
+            NSApp.activate(ignoringOtherApps: true)   // la demande de macOS doit passer devant
+            networks.systemPassword(ap.name) { [weak self] p in
+                if let p { self?.connect(ap, p, keep: true, orElse: .ask(failed: true)) } else { self?.join(ap, .ask(failed: false)) }
             }
+        case .ask(let failed):
+            ask(ap, failed: failed)
         }
+    }
+
+    /// `keep` : retenir le mot de passe si la connexion réussit. `orElse` : étape suivante en cas d'échec.
+    private func connect(_ ap: AccessPoint, _ password: String?, keep: Bool = false, orElse next: JoinStep?) {
         networks.join(ap.id, password: password) { [weak self] failure in
             switch failure {
             case nil: if keep, let password { Networks.remember(password, ap.name) }
-            case .gone?: tell("Point d'accès introuvable", "« \(ap.name) » n'est plus à portée.")
+            case .gone?: self?.tell("Point d'accès introuvable", "« \(ap.name) » n'est plus à portée.")
             case .other(let why)?:
-                if ap.secured, !retry { self?.join(ap, retry: true) } else { tell("Connexion impossible à « \(ap.name) »", why) }
-            case .enterprise?: break
+                if let next { self?.join(ap, next) } else { self?.tell("Connexion impossible à « \(ap.name) »", why) }
             }
             self?.tick()
+        }
+    }
+
+    private func ask(_ ap: AccessPoint, failed: Bool) {
+        let a = NSAlert(), field = NSSecureTextField(frame: NSRect(x: 0, y: 28, width: 260, height: 24)), known = Networks.known(ap.name)
+        let box = NSButton(checkboxWithTitle: "Retenir dans le trousseau", target: nil, action: nil), form = NSView(frame: NSRect(x: 0, y: 0, width: 260, height: 54))
+        box.frame = NSRect(x: 0, y: 0, width: 260, height: 20)
+        box.state = .on
+        form.addSubview(field); form.addSubview(box)
+        a.messageText = failed ? "Connexion impossible à « \(ap.name) »" : "Mot de passe de « \(ap.name) »"
+        a.informativeText = (failed ? "Vérifie le mot de passe. " : "") + "Point d'accès \(ap.band), canal \(ap.channel)."
+            + (known ? " Ton Mac connaît déjà ce réseau : « Mot de passe du Mac » reprend celui qu'il a enregistré, avec l'accord d'un administrateur, une seule fois." : "")
+        a.accessoryView = form
+        a.addButton(withTitle: "Se connecter")
+        a.addButton(withTitle: "Annuler")
+        if known { a.addButton(withTitle: "Mot de passe du Mac") }
+        a.window.initialFirstResponder = field
+        NSApp.activate(ignoringOtherApps: true)
+        let answer = a.runModal(), keep = box.state == .on
+        if answer == .alertFirstButtonReturn {
+            guard !field.stringValue.isEmpty else { NSSound.beep(); return ask(ap, failed: failed) }
+            connect(ap, field.stringValue, keep: keep, orElse: .ask(failed: true))
+        } else if answer == .alertThirdButtonReturn {
+            join(ap, .mac)
         }
     }
 
@@ -735,6 +760,29 @@ extension AppDelegate {
     }
 }
 
+/// `--wifi` : ce que Braise voit des réseaux, sans en écrire les noms ni changer de connexion.
+/// À lancer par `open`, pour que macOS applique bien l'autorisation de Braise.
+func wifiReport() {
+    setbuf(stdout, nil)
+    let n = Networks()
+    var rounds = 0
+    n.onChange = {
+        guard n.searched else { return }
+        rounds += 1
+        let names = Array(Set(n.list.map(\.name))).sorted()
+        print("recherche \(rounds) : \(n.list.count) points d'accès, \(names.count) réseaux")
+        for a in n.list {
+            print("  réseau \(names.firstIndex(of: a.name)! + 1), \(a.band), canal \(a.channel), \(percent(a.level)), protégé : \(a.secured), connu du Mac : \(Networks.known(a.name)), retenu : \(Networks.password(a.name) != nil)\(a.current ? ", CONNECTÉ" : "")")
+        }
+        if rounds == 3 { exit(0) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { n.scan() }
+    }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 1) { print("autorisation : \(n.access)"); if n.access == .unasked { n.ask() } }
+    // Laisse le temps de répondre à la demande de macOS.
+    Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in if !n.searched { n.scan() } }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 90) { print("fin : \(n.access)"); exit(1) }
+}
+
 let args = CommandLine.arguments
 let app = NSApplication.shared
 if args.count == 3, args[1] == "--iconset" {
@@ -743,6 +791,10 @@ if args.count == 3, args[1] == "--iconset" {
         try pngData(Ember.appIcon(CGFloat(s))).write(to: dir.appendingPathComponent("icon_\(s)x\(s).png"))
         try pngData(Ember.appIcon(CGFloat(s * 2))).write(to: dir.appendingPathComponent("icon_\(s)x\(s)@2x.png"))
     }
+} else if args.contains("--wifi") {
+    app.setActivationPolicy(.accessory)
+    wifiReport()
+    app.run()
 } else {
     let testing = args.count > 1 && args[1] == "--selftest", suite = "local.braise.selftest"
     let store = testing ? UserDefaults(suiteName: suite)! : .standard

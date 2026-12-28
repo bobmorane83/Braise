@@ -17,7 +17,7 @@ struct AccessPoint: Equatable {
 /// Recherche et choix des points d'accès. Ne travaille que lorsque la fiche Wi-Fi est ouverte.
 final class Networks: NSObject, CLLocationManagerDelegate {
     enum Access { case off, unasked, refused, granted }   // off : localisation coupée pour tout le Mac
-    enum Failure: Error { case gone, enterprise, other(String) }
+    enum Failure: Error { case gone, other(String) }
     private let queue = DispatchQueue(label: "braise.scan", qos: .userInitiated)
     private let manager = CLLocationManager()
     private var found: [String: (ap: AccessPoint, network: CWNetwork, seen: TimeInterval)] = [:]
@@ -105,6 +105,20 @@ final class Networks: NSObject, CLLocationManagerDelegate {
                 self.onChange?()
                 done(failure)
             }
+        }
+    }
+
+    /// Réseau déjà enregistré sur ce Mac.
+    static func known(_ ssid: String) -> Bool {
+        let profiles = CWWiFiClient.shared().interface()?.configuration()?.networkProfiles.array as? [CWNetworkProfile] ?? []
+        return profiles.contains { $0.ssid == ssid }
+    }
+    /// Mot de passe enregistré par macOS. Le trousseau du système demande lui-même l'accord d'un administrateur.
+    func systemPassword(_ ssid: String, done: @escaping (String?) -> Void) {
+        queue.async {
+            var out: NSString?
+            let found = CWKeychainFindWiFiPassword(.system, Data(ssid.utf8), &out) == errSecSuccess
+            DispatchQueue.main.async { done(found ? out as String? : nil) }
         }
     }
 
