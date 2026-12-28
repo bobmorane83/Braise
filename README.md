@@ -1,39 +1,42 @@
 # Braise
 
-Moniteur d'activité pour la barre des menus du Mac : processeur, graphismes, mémoire, réseau, bande passante
-(descendante et montante), réception Wi-Fi, stockage, lectures/écritures, batterie, température, ventilateurs, consommation.
+**English** | [Français](README.fr.md)
 
-- **Clic** sur une icône : panneau avec les tuiles choisies, le détail de la mesure et les applis les plus gourmandes.
-- **Clic droit** : ouvrir les réglages, quitter.
-- **Wi-Fi** : la fiche liste les points d'accès à portée ; un clic en rejoint un. macOS exige pour cela l'autorisation
-  de localisation (Braise ne lit pas la position). Les mots de passe retenus vont dans le trousseau.
-- **Ordre** : dans les réglages, glisser les valeurs dans l'aperçu violet.
-- **Réglages** (clic droit ou roue dentée) : pour chaque info, présence dans la barre et le panneau, libellé, colonnes, valeur,
-  « Icône » pour remplacer le texte du libellé par une icône au choix, « Empilé » pour placer la valeur sous le libellé ou l'icône,
-  et « Teinté » pour colorer les chiffres selon leur niveau, avec le thème des graphes.
-  Pour l'ensemble : rafraîchissement, largeur, densité et couleur des graphes,
-  point de qualité de la liaison (signal Wi-Fi ou Internet), couleur de fond des icônes,
-  séparation entre les infos (sous 16 points, elles sont réunies en une seule icône), langue
-  (français, anglais ou celle du Mac), ouverture au démarrage.
-  Si macOS masque les icônes faute de place, relancer l'app ouvre directement les réglages.
+Activity monitor for the Mac menu bar: processor, graphics, memory, network, bandwidth (download and upload),
+Wi-Fi reception, storage, disk reads and writes, battery, temperature, fans and power. In English and French.
 
-## Installer
+- **Click** an icon: a panel opens with the tiles you chose, the details of that item and the top apps.
+- **Right-click**: open Settings, quit.
+- **Wi-Fi**: the Wi-Fi page lists the access points in range; click one to join it. macOS requires the Location Services
+  permission for this (Braise does not read your location). Remembered passwords are stored in your keychain.
+- **Order**: in Settings, drag the values in the purple preview.
+- **Settings** (right-click or gear button): for each item, show it in the bar and in the panel, with its label, graph and value.
+  “Icon” replaces the label text with an icon of your choice, “Stacked” puts the value below the label or icon,
+  and “Tinted” colors the numbers by level, using the graph theme.
+  For the whole app: refresh rate, graph width, density and colors,
+  link quality dot (Wi-Fi signal or Internet), icon background color,
+  spacing between items (below 16 points, they merge into a single icon), language
+  (English, French or your Mac's language), and open at login.
+  If macOS hides the icons for lack of room, opening the app again goes straight to Settings.
 
-macOS 13 ou plus récent, sur Mac Apple Silicon (M1 ou plus récent).
+## Install
 
-1. Télécharger `Braise-1.1.dmg` depuis la page [Releases](https://github.com/bobmorane83/Braise/releases), l'ouvrir et glisser Braise dans Applications.
-2. Ouvrir Braise. L'app n'est pas notariée par Apple : macOS la bloque la première fois.
-   Aller alors dans Réglages Système → Confidentialité et sécurité, puis cliquer sur « Ouvrir quand même ».
+macOS 13 or later, on an Apple Silicon Mac (M1 or later).
 
-## Compiler
+1. Download `Braise-1.1.dmg` from the [Releases](https://github.com/bobmorane83/Braise/releases) page, open it and drag Braise to Applications.
+2. Open Braise. The app is not notarized by Apple, so macOS blocks it the first time.
+   Go to System Settings → Privacy & Security and click “Open Anyway”.
 
-Créer l'image disque : `./paquet.sh`. Compiler seulement : `./build.sh` (Command Line Tools suffisent), puis ouvrir `build/Braise.app`.
-Tester (Braise fermée, sinon la place manque dans la barre) : `build/Braise.app/Contents/MacOS/Braise --selftest`
+## Build
 
-Aucune mesure ne quitte le Mac. Seule l'option « Qualité de liaison : Internet », désactivée par défaut, envoie un ping
-à 1.1.1.1 (Cloudflare) toutes les 5 secondes. Limites : le détail processeur et mémoire ne couvre que les processus
-de votre session (macOS réserve les autres à l'administrateur) ; signature locale, non notarisée.
+Create the disk image: `./paquet.sh`. Build only: `./build.sh` (the Command Line Tools are enough), then open `build/Braise.app`.
+Test (quit Braise first, or the menu bar runs out of room): `build/Braise.app/Contents/MacOS/Braise --selftest`
 
-## Licence
+No measurement ever leaves your Mac. Only the “Link quality: Internet” option, off by default, sends a ping
+to 1.1.1.1 (Cloudflare) every 5 seconds. Limitations: processor and memory details only cover the processes
+of your own session (macOS reserves the others for administrators); the app is signed locally, not notarized.
+Code comments and test output are in French.
+
+## License
 
 [MIT](LICENSE)
