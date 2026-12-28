@@ -13,10 +13,10 @@ enum BubbleStyle: String, CaseIterable {
     }
 }
 
-/// Bulle au survol de la barre : l'appli la plus gourmande de chaque catégorie.
+/// Bulle au survol de la barre : l'appli la plus gourmande de chaque catégorie choisie, et le point d'accès Wi-Fi.
 /// Dessinée ici, car celles de macOS n'acceptent que du texte. Elle ne prend ni les clics ni le clavier.
 final class Bubble {
-    struct Row { let title: String, symbol: String, app: AppUsage, value: String }
+    struct Row { let title: String, symbol: String, name: String, path: String?, value: String }   // path : appli ; nil pour un point d'accès
 
     private final class Content: NSView {
         var rows: [Row] = [], style = BubbleStyle.both
@@ -25,7 +25,7 @@ final class Bubble {
         private static let line: CGFloat = 22, pad: CGFloat = 10, side: CGFloat = 16
 
         private func name(_ r: Row) -> NSAttributedString { styled(r.title, 11.5, .regular, Self.soft) }
-        private func app(_ r: Row) -> NSAttributedString { styled(r.app.name, 12, .medium) }
+        private func app(_ r: Row) -> NSAttributedString { styled(r.name, 12, .medium) }
         private func value(_ r: Row) -> NSAttributedString { styled(r.value, 12, .medium, Self.soft) }
         private func widest(_ f: (Row) -> NSAttributedString) -> CGFloat { ceil(rows.map { f($0).size().width }.max() ?? 0) }
         private var symbolW: CGFloat { style == .name ? 0 : 24 }
@@ -43,17 +43,21 @@ final class Bubble {
                     s.draw(in: NSRect(x: x, y: mid - h / 2, width: w + 1, height: h))
                 }
                 var x = Self.pad
-                if style != .name, let s = NSImage(systemSymbolName: r.symbol, accessibilityDescription: nil)?
-                    .withSymbolConfiguration(.init(pointSize: 12, weight: .medium).applying(.init(paletteColors: [Self.soft]))) {
-                    let k = min(1, 18 / s.size.width), w = s.size.width * k, h = s.size.height * k
-                    s.draw(in: NSRect(x: x + (18 - w) / 2, y: mid - h / 2, width: w, height: h))
+                func symbol(_ name: String, _ x: CGFloat, _ room: CGFloat) {
+                    guard let s = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
+                        .withSymbolConfiguration(.init(pointSize: 12, weight: .medium).applying(.init(paletteColors: [Self.soft]))) else { return }
+                    let k = min(1, room / s.size.width), w = s.size.width * k, h = s.size.height * k
+                    s.draw(in: NSRect(x: x + (room - w) / 2, y: mid - h / 2, width: w, height: h))
                 }
+                if style != .name { symbol(r.symbol, x, 18) }
                 x += symbolW
                 if style != .icon { put(name(r), x, nameW) }
                 x += nameW
-                let icon = icons[r.app.path] ?? NSWorkspace.shared.icon(forFile: r.app.path)
-                icons[r.app.path] = icon
-                icon.draw(in: NSRect(x: x, y: mid - Self.side / 2, width: Self.side, height: Self.side))
+                if let path = r.path {
+                    let icon = icons[path] ?? NSWorkspace.shared.icon(forFile: path)
+                    icons[path] = icon
+                    icon.draw(in: NSRect(x: x, y: mid - Self.side / 2, width: Self.side, height: Self.side))
+                } else { symbol("wifi.router", x, Self.side) }
                 x += Self.side + 6
                 put(app(r), x, appW)
                 let v = value(r), w = ceil(v.size().width)

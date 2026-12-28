@@ -156,7 +156,7 @@ final class SettingsController: NSObject, NSWindowDelegate {
     let config: Config
     let window: NSWindow
     var onClose: (() -> Void)?
-    private struct Row { let slot: Slot; let live: LiveCell; let value: NSTextField; let bar: EmberCheck; let panel: EmberCheck?; let icon: NSPopUpButton; let parts: [(Parts, EmberCheck)] }
+    private struct Row { let slot: Slot; let live: LiveCell; let value: NSTextField; let bar: EmberCheck; let panel: EmberCheck?; let inBubble: EmberCheck?; let icon: NSPopUpButton; let parts: [(Parts, EmberCheck)] }
     private var rows: [Row] = []
     let preview = Preview()
     private let hint = NSTextField(labelWithString: "")
@@ -166,7 +166,7 @@ final class SettingsController: NSObject, NSWindowDelegate {
     private let spacing = NSSlider(), spacingValue = NSTextField(labelWithString: "")
     private lazy var dividersLabel = text(tr("Séparateur", "Divider"), 13)
     private let login = EmberCheck(tr("Ouvrir au démarrage", "Open at login")), compact = EmberCheck(tr("Mode compact", "Compact mode")), dividers = EmberCheck(tr("Séparateur", "Divider"))
-    private static let width: CGFloat = 764
+    private static let width: CGFloat = 818
 
     init(_ c: Config) {
         config = c
@@ -201,14 +201,15 @@ final class SettingsController: NSObject, NSWindowDelegate {
         hint.textColor = .secondaryLabelColor
         put(hint, in: page, pad + 4, y, inner - 8, 16); y += 26
 
-        let xs: [CGFloat] = [308, 366, 424, 480, 542, 600, 652, 704]   // centres des cases
+        let xs: [CGFloat] = [308, 366, 422, 478, 534, 596, 654, 706, 758]   // centres des cases
         for (k, x) in xs.enumerated() {
-            let t = [tr("Barre", "Bar"), tr("Panneau", "Panel"), tr("Libellé", "Label"), tr("Icône", "Icon"), tr("Colonnes", "Graph"), tr("Valeur", "Value"), tr("Empilé", "Stacked"), tr("Teinté", "Tinted")][k]
+            let t = [tr("Barre", "Bar"), tr("Panneau", "Panel"), tr("Bulle", "Bubble"), tr("Libellé", "Label"), tr("Icône", "Icon"), tr("Colonnes", "Graph"), tr("Valeur", "Value"), tr("Empilé", "Stacked"), tr("Teinté", "Tinted")][k]
             let l = text(t, 11, .semibold, .secondaryLabelColor)
             l.alignment = .center
-            if k == 7 { l.toolTip = tr("Colore les chiffres selon leur niveau, avec le thème des graphes", "Colors the numbers by level, using the graph theme") }
-            if k == 3 { l.toolTip = tr("Remplace le texte du libellé par une icône", "Replaces the label text with an icon") }
-            if k == 6 { l.toolTip = tr("Place la valeur sous le libellé", "Puts the value below the label") }
+            if k == 8 { l.toolTip = tr("Colore les chiffres selon leur niveau, avec le thème des graphes", "Colors the numbers by level, using the graph theme") }
+            if k == 4 { l.toolTip = tr("Remplace le texte du libellé par une icône", "Replaces the label text with an icon") }
+            if k == 2 { l.toolTip = tr("Au survol de la barre : l'appli la plus gourmande, ou le point d'accès pour le Wi-Fi", "On hover: the top app, or the access point for Wi-Fi") }
+            if k == 7 { l.toolTip = tr("Place la valeur sous le libellé", "Puts the value below the label") }
             put(l, in: page, pad + x - 35, y, 70, 16)
         }
         put(text(tr("Informations", "Items"), 11, .semibold, .secondaryLabelColor), in: page, pad + 14, y, 200, 16)
@@ -239,7 +240,12 @@ final class SettingsController: NSObject, NSWindowDelegate {
                     self.config.panel = on ? self.config.panel + [m] : self.config.panel.filter { $0 != m }
                 }
             }
-            let parts: [(Parts, EmberCheck)] = [(.label, tr("libellé", "label"), 2), (.columns, tr("colonnes", "graph"), 4), (.value, tr("valeur", "value"), 5), (.stacked, tr("valeur sous le libellé", "value below the label"), 6), (.tinted, tr("chiffres colorés selon leur niveau", "numbers colored by level"), 7)].map { p, n, k in
+            let inBubble = s.metric.flatMap { m in
+                !m.hasBubble ? nil : check(tr("dans la bulle", "in the bubble"), xs[2]) { [unowned self] on in
+                    self.config.bubbleMetrics = on ? self.config.bubbleMetrics + [m] : self.config.bubbleMetrics.filter { $0 != m }
+                }
+            }
+            let parts: [(Parts, EmberCheck)] = [(.label, tr("libellé", "label"), 3), (.columns, tr("colonnes", "graph"), 5), (.value, tr("valeur", "value"), 6), (.stacked, tr("valeur sous le libellé", "value below the label"), 7), (.tinted, tr("chiffres colorés selon leur niveau", "numbers colored by level"), 8)].map { p, n, k in
                 (p, check(n, xs[k]) { [unowned self] on in
                     self.config.setParts(on ? self.config.parts(s).union(p) : self.config.parts(s).subtracting(p), s)
                 })
@@ -257,8 +263,8 @@ final class SettingsController: NSObject, NSWindowDelegate {
             icon.target = self; icon.action = #selector(iconChanged(_:))
             icon.toolTip = s == .auto ? tr("Texte, ou icône de la mesure affichée", "Text, or the icon of the item shown") : tr("Texte ou icône à afficher comme libellé", "Text or icon to show as the label")
             icon.setAccessibilityLabel(s.title + tr(" : icône", ": icon"))
-            put(icon, in: table, xs[3] - 28, ry + 2, 56, 24)
-            rows.append(Row(slot: s, live: live, value: value, bar: bar, panel: panel, icon: icon, parts: parts))
+            put(icon, in: table, xs[4] - 28, ry + 2, 56, 24)
+            rows.append(Row(slot: s, live: live, value: value, bar: bar, panel: panel, inBubble: inBubble, icon: icon, parts: parts))
         }
         y += table.frame.height + 14
 
@@ -268,20 +274,20 @@ final class SettingsController: NSObject, NSWindowDelegate {
         rate.addItems(withTitles: [tr("1 seconde", "1 second"), tr("2 secondes", "2 seconds"), tr("5 secondes", "5 seconds")])
         rate.target = self; rate.action = #selector(rateChanged)
         put(rate, in: general, 152, 10, 140, 26)
-        put(text(tr("Largeur des graphes", "Graph width"), 13), in: general, 434, 14, 140, 18)
+        put(text(tr("Largeur des graphes", "Graph width"), 13), in: general, 488, 14, 140, 18)
         graphWidth.addItems(withTitles: [tr("Petite", "Small"), tr("Moyenne", "Medium"), tr("Grande", "Large")])
         graphWidth.target = self; graphWidth.action = #selector(widthChanged)
-        put(graphWidth, in: general, 578, 10, 138, 26)
+        put(graphWidth, in: general, 632, 10, 138, 26)
         put(text(tr("Densité des graphes", "Graph density"), 13), in: general, 14, 82, 130, 18)
         density.addItems(withTitles: Density.allCases.map(\.title))
         density.target = self; density.action = #selector(densityChanged)
         density.toolTip = tr("Plus de colonnes, plus fines, dans la même largeur : l'historique affiché est plus long.", "More, thinner bars in the same width: shows a longer history.")
         put(density, in: general, 152, 78, 140, 26)
-        put(text(tr("Qualité de liaison", "Link quality"), 13), in: general, 434, 82, 140, 18)
+        put(text(tr("Qualité de liaison", "Link quality"), 13), in: general, 488, 82, 140, 18)
         for m in LinkMode.allCases { link.addItem(withTitle: m.title) }
         link.target = self; link.action = #selector(linkChanged)
         link.toolTip = tr("Point de couleur devant les débits de la bande passante. « Internet » envoie un ping à \(LinkProbe.host) toutes les 5 secondes.", "Colored dot next to the bandwidth values. “Internet” pings \(LinkProbe.host) every 5 seconds.")
-        put(link, in: general, 578, 78, 138, 26)
+        put(link, in: general, 632, 78, 138, 26)
         put(text(tr("Couleur des graphes", "Graph colors"), 13), in: general, 14, 116, 136, 18)
         for t in Ember.themes {
             palette.addItem(withTitle: Ember.title(t.name))
@@ -324,18 +330,18 @@ final class SettingsController: NSObject, NSWindowDelegate {
         well.toolTip = tr("Choisir une autre couleur", "Choose another color")
         well.setAccessibilityLabel(tr("Couleur de fond des icônes", "Icon background color"))
         put(well, in: general, 304, 45, 44, 24)
-        put(text(tr("Séparation", "Spacing"), 13), in: general, 434, 48, 76, 18)
+        put(text(tr("Séparation", "Spacing"), 13), in: general, 488, 48, 76, 18)
         spacing.minValue = Double(Config.gaps.lowerBound)
         spacing.maxValue = Double(Config.gaps.upperBound)
         spacing.trackFillColor = Ember.accent(0.4)
         spacing.target = self; spacing.action = #selector(spacingChanged)
         spacing.toolTip = tr("Écart entre les infos de la barre. 16 points : écart habituel de macOS.", "Gap between items in the bar. 16 points is the usual macOS gap.")
         spacing.setAccessibilityLabel(tr("Séparation entre les infos", "Spacing between items"))
-        put(spacing, in: general, 518, 45, 150, 24)
+        put(spacing, in: general, 572, 45, 150, 24)
         spacingValue.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
         spacingValue.textColor = .secondaryLabelColor
         spacingValue.alignment = .right
-        put(spacingValue, in: general, 674, 49, 42, 17)
+        put(spacingValue, in: general, 728, 49, 42, 17)
         put(text(tr("Langue", "Language"), 13), in: general, 14, 150, 130, 18)
         language.addItems(withTitles: Language.allCases.map(\.title))
         language.target = self; language.action = #selector(languageChanged)
@@ -344,21 +350,21 @@ final class SettingsController: NSObject, NSWindowDelegate {
         compact.onToggle = { [unowned self] on in self.config.compact = on }
         compact.toolTip = tr("Un seul fond pour toutes les infos et débits abrégés (« 12 M » pour 12 Mo/s).",
                              "A single background for all items and short speeds (“12 M” for 12 MB/s).")
-        put(compact, in: general, 429, 146, 26, 26)
-        put(text(tr("Mode compact", "Compact mode"), 13), in: general, 460, 150, 108, 18)
+        put(compact, in: general, 483, 146, 26, 26)
+        put(text(tr("Mode compact", "Compact mode"), 13), in: general, 514, 150, 108, 18)
         dividers.onToggle = { [unowned self] on in self.config.dividers = on }
         dividers.toolTip = tr("Trait fin entre les infos, en mode compact", "Thin line between items, in compact mode")
-        put(dividers, in: general, 573, 146, 26, 26)
-        put(dividersLabel, in: general, 604, 150, 112, 18)
+        put(dividers, in: general, 627, 146, 26, 26)
+        put(dividersLabel, in: general, 658, 150, 112, 18)
         put(text(tr("Bulle au survol", "Hover bubble"), 13), in: general, 14, 184, 130, 18)
         bubble.addItems(withTitles: BubbleStyle.allCases.map(\.title))
         bubble.target = self; bubble.action = #selector(bubbleChanged)
-        bubble.toolTip = tr("Appli la plus gourmande de chaque catégorie, quand la souris reste sur la barre. Choisis comment montrer les catégories.",
-                            "Top app in each category when the pointer rests on the menu bar. Choose how categories are shown.")
+        bubble.toolTip = tr("Quand la souris reste sur la barre. Choisis ici comment montrer les catégories, et lesquelles dans la colonne « Bulle ».",
+                            "When the pointer rests on the menu bar. Choose here how categories are shown, and which ones in the “Bubble” column.")
         put(bubble, in: general, 152, 180, 140, 26)
         login.onToggle = { [unowned self] on in self.setLogin(on) }
-        put(login, in: general, 429, 180, 26, 26)
-        put(text(tr("Ouvrir au démarrage du Mac", "Open at login"), 13), in: general, 460, 184, 240, 18)
+        put(login, in: general, 483, 180, 26, 26)
+        put(text(tr("Ouvrir au démarrage du Mac", "Open at login"), 13), in: general, 514, 184, 240, 18)
         y += 218 + 18
 
         page.frame = NSRect(x: 0, y: 0, width: Self.width, height: y)
@@ -391,6 +397,10 @@ final class SettingsController: NSObject, NSWindowDelegate {
             r.bar.state = on ? .on : .off
             r.bar.isEnabled = config.has(r.slot) && !(on && bar.count == 1)   // au moins une icône
             r.bar.toolTip = on && bar.count == 1 ? tr("Il faut garder au moins une icône", "At least one icon must stay") : nil
+            if let b = r.inBubble {
+                b.state = r.slot.metric.map(config.bubbleMetrics.contains) == true ? .on : .off
+                b.isEnabled = config.has(r.slot) && config.bubble != .off
+            }
             if let p = r.panel { p.state = r.slot.metric.map(panel.contains) == true ? .on : .off }
             let parts = config.parts(r.slot), symbol = config.icon(r.slot, r.slot.metric ?? .cpu)
             r.icon.selectItem(at: r.slot == .auto ? (symbol == nil ? 0 : 1) : (r.slot.metric?.icons.firstIndex { $0.symbol == symbol }.map { $0 + 1 } ?? 0))
@@ -522,5 +532,11 @@ final class SettingsController: NSObject, NSWindowDelegate {
     /// Pour l'autotest : actionne la vraie case.
     func toggle(_ s: Slot) { rows.first { $0.slot == s }?.bar.performClick(nil) }
     func togglePart(_ s: Slot, _ p: Parts) { rows.first { $0.slot == s }?.parts.first { $0.0 == p }?.1.performClick(nil) }
+    @discardableResult
+    func toggleBubble(_ m: Metric) -> Bool {
+        guard let b = rows.first(where: { $0.slot == .metric(m) })?.inBubble else { return false }
+        b.performClick(nil)
+        return true
+    }
     func togglePanel(_ m: Metric) { rows.first { $0.slot == .metric(m) }?.panel?.performClick(nil) }
 }

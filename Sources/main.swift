@@ -44,8 +44,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
     private let networks = Networks()
     private let apps = AppSampler(), tipApps = AppSampler()
     private lazy var bubble = Bubble()
-    private var hoverTimer: Timer?, over: (slots: [Slot], since: TimeInterval)?, lastPoint = NSPoint.zero
-    private var tops: [Metric: [AppUsage]] = [:], topsAt: TimeInterval = 0   // applis citées dans la bulle
+    private var hoverTimer: Timer?, over: (window: NSWindow, since: TimeInterval)?, lastPoint = NSPoint.zero
+    private var tops: [Metric: [AppUsage]] = [:], accessPoint: (name: String, detail: String)?, topsAt: TimeInterval = 0, topsFor: [Metric] = []   // contenu de la bulle
     private let sysQueue = DispatchQueue(label: "braise.system", qos: .utility)
     private let appQueue = DispatchQueue(label: "braise.apps", qos: .utility)
     private var timer: Timer?
@@ -275,35 +275,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
     /// Appli la plus gourmande de chaque catégorie de la barre, pour la bulle. Toutes les 5 secondes : lu au survol seulement.
     private func refreshTops(now force: Bool = false) {
         let now = ProcessInfo.processInfo.systemUptime
-        guard config.bubble != .off, force || now - topsAt > 4.5 else { return }
-        topsAt = now
-        let wanted = Set(config.bar.map { $0.metric ?? auto.current }).filter(\.hasApps)
+        let wanted = config.bubbleMetrics   // une catégorie qu'on vient de cocher n'attend pas
+        guard config.bubble != .off, force || now - topsAt > 4.5 || wanted != topsFor else { return }
+        (topsAt, topsFor) = (now, wanted)
         appQueue.async {
             var out: [Metric: [AppUsage]] = [:]
-            for m in wanted {
+            let here = wanted.contains(.wifi) ? Networks.current() : nil
+            for m in wanted where m.hasApps {
                 switch m {
                 case .net: out[m] = self.traffic.top(count: 1).apps
                 case .band: out[m] = self.traffic.rates(count: 1)
                 default: out[m] = self.tipApps.top(m, count: 1)
                 }
             }
-            DispatchQueue.main.async { self.tops = out }
+            DispatchQueue.main.async { (self.tops, self.accessPoint) = (out, here) }
         }
     }
-    private func bubbleRows(_ slots: [Slot]) -> [Bubble.Row] {
-        slots.compactMap { s in
-            let m = s.metric ?? auto.current
-            guard let a = tops[m]?.first else { return nil }
-            return Bubble.Row(title: m.title, symbol: config.icon(s, m) ?? m.icons[0].symbol, app: a, value: a.text(m))
+    private func bubbleRows() -> [Bubble.Row] {
+        config.bubbleMetrics.compactMap { m in
+            let symbol = config.icon(.metric(m), m) ?? m.icons[0].symbol
+            if m == .wifi { return accessPoint.map { Bubble.Row(title: m.title, symbol: symbol, name: $0.name, path: nil, value: $0.detail) } }
+            return tops[m]?.first.map { Bubble.Row(title: m.title, symbol: symbol, name: $0.name, path: $0.path, value: $0.text(m)) }
         }
     }
 
-    /// Valeurs sous le pointeur : toutes celles de l'icône groupée, ou la seule de l'icône survolée.
-    private func hovered() -> (slots: [Slot], window: NSWindow, screen: NSRect)? {
+    /// Icône de Braise sous le pointeur.
+    private func hovered() -> (window: NSWindow, screen: NSRect)? {
         let p = pointer()
-        for (slots, item) in items.map({ ([$0.key], $0.value) }) + (group.map { [(config.bar, $0)] } ?? []) {
+        for item in Array(items.values) + [group].compactMap({ $0 }) {
             // Tout en haut de l'écran, le pointeur est juste au-dessus de la fenêtre.
-            if let w = item.button?.window, w.occlusionState.contains(.visible), let s = w.screen, w.frame.insetBy(dx: 0, dy: -2).contains(p) { return (slots, w, s.frame) }
+            if let w = item.button?.window, w.occlusionState.contains(.visible), let s = w.screen, w.frame.insetBy(dx: 0, dy: -2).contains(p) { return (w, s.frame) }
         }
         return nil
     }
@@ -331,11 +332,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
             return bubble.hide()
         }
         let now = ProcessInfo.processInfo.systemUptime
-        if over?.slots != hit.slots { over = (hit.slots, now); bubble.hide() }
-        if now - over!.since >= 0.4 { showBubble(hit) }
+        if over?.window !== hit.window { over = (hit.window, now) }
+        if now - over!.since >= 0.4 || !bubble.rows.isEmpty { showBubble(hit) }
     }
-    private func showBubble(_ hit: (slots: [Slot], window: NSWindow, screen: NSRect)) {
-        bubble.show(bubbleRows(hit.slots), config.bubble, x: pointer().x, bottom: hit.window.frame.minY, on: hit.screen)
+    private func showBubble(_ hit: (window: NSWindow, screen: NSRect)) {
+        bubble.show(bubbleRows(), config.bubble, x: pointer().x, bottom: hit.window.frame.minY, on: hit.screen)
     }
 
     private func render() {
@@ -901,7 +902,7 @@ extension AppDelegate {
         }
         then(1.5) {
             check("ajout à droite : \(positions().map(\.title).joined(separator: ", "))", positions() == self.config.bar)
-            for k in self.store.dictionaryRepresentation().keys where ["bar", "mode", "panel", "columns", "interval", "background", "gap", "density", "palette", "link", "compact", "dividers", "bubble"].contains(k)
+            for k in self.store.dictionaryRepresentation().keys where ["bar", "mode", "panel", "columns", "interval", "background", "gap", "density", "palette", "link", "compact", "dividers", "bubble", "bubble.metrics"].contains(k)
                 || k.hasPrefix("parts.") || k.hasPrefix("icon.") { self.store.removeObject(forKey: k) }
             self.apply()
             check("réglages d'une première installation", Set(self.items.keys) == [.auto] && self.config.background == nil)
@@ -989,9 +990,11 @@ extension AppDelegate {
             then(0.2) { self.settings!.chooseBubble(style) }
             then(1) {
                 let f = self.bubble.frame, w = self.group!.button!.window!, rows = self.bubble.rows
-                check("bulle \(style.title), \(Int(f.width))×\(Int(f.height)) : \(rows.map { "\($0.title) → \($0.app.name) \($0.value)" })",
-                      rows.count == self.tops.values.filter { !$0.isEmpty }.count && rows.prefix(2).map(\.title) == ["Processor", "Memory"] && !rows.contains { $0.title == "Storage" }
+                check("bulle \(style.title), \(Int(f.width))×\(Int(f.height)) : \(rows.filter { $0.path != nil }.map { "\($0.title) → \($0.name) \($0.value)" })",
+                      rows.count == self.tops.values.filter { !$0.isEmpty }.count + (self.accessPoint == nil ? 0 : 1) && rows.prefix(2).map(\.title) == ["Processor", "Memory"]
                       && self.config.bubble == style && f.maxY <= w.frame.minY && w.screen!.frame.contains(f))
+                let ap = rows.last
+                check("bulle : point d'accès courant (\(ap?.value ?? "–"))", !self.config.available.contains(.wifi) || ap?.title == "Wi-Fi" && ap?.path == nil && ap?.name.isEmpty == false)
                 shoot(self.bubble.view, "bulle-\(style.rawValue)")
             }
         }
@@ -1007,8 +1010,16 @@ extension AppDelegate {
             self.config.gap = 16; self.config.compact = false
         }
         then(1.2) { point(self.items[.metric(.ram)]!.button!) }
-        then(1) { check("bulle, icônes séparées : la mesure survolée", self.bubble.rows.map(\.title) == ["Memory"]); point(self.items[.metric(.disk)]!.button!) }
-        then(1) { check("bulle : rien pour le stockage", self.bubble.rows.isEmpty); self.settings!.chooseBubble(.off) }
+        then(1) {
+            check("bulle, icônes séparées : mêmes lignes", self.bubble.rows.count >= 2)
+            self.settings!.toggleBubble(.cpu); self.settings!.toggleBubble(.band); self.settings!.toggleBubble(.gpu)
+            check("colonne Bulle", self.config.bubbleMetrics == [.ram, .gpu, .wifi].filter { self.config.available.contains($0) } && self.settings!.toggleBubble(.disk) == false)
+        }
+        then(0.5) {
+            check("bulle : catégories décochées retirées", self.bubble.rows.first?.title == "Memory" && !self.bubble.rows.contains { ["Processor", "Bandwidth"].contains($0.title) })
+            for m in self.config.bubbleMetrics { self.settings!.toggleBubble(m) }
+        }
+        then(0.5) { check("bulle : rien de coché, pas de bulle", self.bubble.rows.isEmpty && self.config.bubbleMetrics.isEmpty); self.settings!.chooseBubble(.off) }
         then(0.2) { check("bulle : arrêtée avec « Aucune »", self.hoverTimer == nil) }
         then(0.5) {
             self.config.language = .fr

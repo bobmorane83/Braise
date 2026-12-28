@@ -71,11 +71,22 @@ final class Networks: NSObject, CLLocationManagerDelegate {
             }
         }
     }
+    private static func band(_ c: CWChannel?) -> String {
+        [CWChannelBand.band2GHz: tr("2,4 GHz", "2.4 GHz"), .band5GHz: "5 GHz", .band6GHz: "6 GHz"][c?.channelBand ?? .bandUnknown] ?? "–"
+    }
+    /// Point d'accès courant, pour la bulle. Sans localisation, macOS masque son nom.
+    static func current() -> (name: String, detail: String)? {
+        guard let w = CWWiFiClient.shared().interface() else { return nil }
+        guard w.powerOn() else { return (tr("Désactivé", "Off"), "") }
+        guard w.rssiValue() < 0 else { return (tr("Non connecté", "Not connected"), "") }
+        let c = w.wlanChannel()
+        return (w.ssid() ?? tr("Nom masqué", "Name hidden"), band(c) + tr(" · canal ", " · channel ") + (c.map { "\($0.channelNumber)" } ?? "–"))
+    }
     private func merge(_ nets: Set<CWNetwork>, _ here: String?) {
         let now = ProcessInfo.processInfo.systemUptime
         for n in nets {
             guard let id = n.bssid, let name = n.ssid, !name.isEmpty else { continue }   // réseau masqué : impossible à nommer
-            let band = [CWChannelBand.band2GHz: tr("2,4 GHz", "2.4 GHz"), .band5GHz: "5 GHz", .band6GHz: "6 GHz"][n.wlanChannel?.channelBand ?? .bandUnknown] ?? "–"
+            let band = Self.band(n.wlanChannel)
             found[id] = (AccessPoint(id: id, name: name, level: SystemSampler.reception(Double(n.rssiValue)), band: band,
                                      channel: n.wlanChannel?.channelNumber ?? 0, secured: !n.supportsSecurity(.none), current: false), n, now)
         }

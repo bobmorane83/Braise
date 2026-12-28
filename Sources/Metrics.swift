@@ -76,6 +76,8 @@ enum Metric: String, CaseIterable {
     /// La bande passante occupe déjà deux lignes : pas de place pour un libellé au-dessus.
     var canStack: Bool { self != .band }
     /// Une valeur basse est mauvaise signe : les couleurs s'inversent.
+    /// Mesures que la bulle sait détailler : une appli, ou le point d'accès pour le Wi-Fi.
+    var hasBubble: Bool { hasApps || self == .wifi }
     var lowIsHot: Bool { self == .battery || self == .wifi }
 }
 

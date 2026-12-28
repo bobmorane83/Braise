@@ -127,6 +127,16 @@ final class Config {
         get { store.string(forKey: "bubble").flatMap(BubbleStyle.init) ?? .both }
         set { set(newValue.rawValue, "bubble") }
     }
+    /// Lignes de la bulle : d'abord dans l'ordre de la barre, puis les autres.
+    var bubbleMetrics: [Metric] {
+        get {
+            let keys = store.stringArray(forKey: "bubble.metrics") ?? ["cpu", "ram", "band", "wifi"]
+            let on = Metric.allCases.filter { $0.hasBubble && available.contains($0) && keys.contains($0.rawValue) }
+            let first = bar.compactMap(\.metric).filter(on.contains)
+            return first + on.filter { !first.contains($0) }
+        }
+        set { set(newValue.map(\.rawValue), "bubble.metrics") }
+    }
     static let compactGap = 9
     /// Écart réellement appliqué entre les infos.
     var spacing: Int { compact && grouped ? Self.compactGap : gap }
