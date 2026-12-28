@@ -1,0 +1,755 @@
+import AppKit
+
+/// Choisit la mesure qui s'écarte le plus de son niveau habituel.
+struct AutoPicker {
+    static let watched: [Metric] = [.cpu, .gpu, .ram, .net]
+    private var base: [Metric: Double] = [:]
+    private(set) var current: Metric = .cpu
+    private var calmSince: TimeInterval = 0
+    private var switchedAt: TimeInterval = -100
+
+    mutating func feed(_ r: [Metric: Reading], now: TimeInterval) {
+        var scores: [Metric: Double] = [:]
+        for m in Self.watched {
+            guard let x = r[m] else { continue }
+            let v = m == .net ? min(1, x.raw / 10e6) : x.level   // 10 Mo/s = pic franc
+            let b = base[m] ?? v
+            scores[m] = v - b
+            base[m] = b + (v - b) * 0.05
+        }
+        if let (m, s) = scores.max(by: { $0.value < $1.value }), s > 0.15 {
+            calmSince = now
+            if m != current, now - switchedAt > 4, s > (scores[current] ?? 0) + 0.05 { current = m; switchedAt = now }
+        } else if now - calmSince > 15 {
+            current = .cpu
+        }
+    }
+}
+
+final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSMenuDelegate {
+    private let store: UserDefaults
+    private var config: Config!
+    private var items: [Slot: NSStatusItem] = [:]
+    private var pool: [NSStatusItem] = []   // icônes séparées ; `items` dit quelle valeur chacune montre
+    private var group: NSStatusItem?   // remplace `items` quand la séparation est serrée
+    private var pointer: () -> NSPoint = { NSEvent.mouseLocation }   // remplacé dans l'autotest
+    private var clicks = 0   // lu par l'autotest
+    private var segments: [(slot: Slot, frame: NSRect)] = []
+    private let popover = NSPopover()
+    private let panel = PanelController()
+    private var settings: SettingsController?
+    private let system = SystemSampler()
+    private let networks = Networks()
+    private let apps = AppSampler()
+    private let sysQueue = DispatchQueue(label: "braise.system", qos: .utility)
+    private let appQueue = DispatchQueue(label: "braise.apps", qos: .utility)
+    private var timer: Timer?
+    private var auto = AutoPicker()
+    private var history: [Metric: [Double]] = [:]
+    private var split: [Ember.Split] = []
+    private var readings: [Metric: Reading] = [:]
+    private var appsBusy = false
+    private var anchor: Slot = .auto
+    private var closed: (slot: Slot, time: TimeInterval)?
+    private var picked: Metric?   // mesure détaillée dans le panneau ; nil = suit le mode automatique
+
+    init(store: UserDefaults) { self.store = store }
+
+    private var shown: Metric { picked ?? auto.current }
+    private var settingsOpen: Bool { settings?.window.isVisible ?? false }
+
+    func applicationDidFinishLaunching(_ n: Notification) {
+        // Premier relevé : point de départ des débits, et inventaire de ce que ce Mac sait mesurer.
+        readings = sysQueue.sync { system.sample() }
+        config = Config(store: store, available: Set(readings.keys))
+        config.onChange = { [weak self] in self?.apply() }
+        popover.contentViewController = panel
+        popover.behavior = .transient
+        popover.delegate = self
+        panel.onPick = { [weak self] in self?.pick($0) }
+        panel.points.onAsk = { [weak self] in self?.networks.ask() }
+        panel.points.onPick = { [weak self] in self?.join($0) }
+        networks.onChange = { [weak self] in self?.showNetworks() }
+        panel.onSettings = { [weak self] in self?.openSettings() }
+        NSApp.mainMenu = shortcuts()
+        apply()
+    }
+    /// Relancer l'app ouvre les réglages : utile si macOS masque les icônes.
+    func applicationShouldHandleReopen(_ a: NSApplication, hasVisibleWindows: Bool) -> Bool { openSettings(); return false }
+
+    /// Applique la configuration : icônes, tuiles, cadence.
+    private func apply() {
+        Ember.palette = Ember.palette(config.palette)
+        let mode = config.link
+        sysQueue.async { self.system.linkMode = mode }
+        let wanted = config.grouped ? [] : config.bar
+        if !config.grouped, let g = group {
+            NSStatusBar.system.removeStatusItem(g)
+            group = nil
+        } else if config.grouped, group == nil {
+            group = makeItem("Braise-groupe")
+        }
+        while pool.count > wanted.count { NSStatusBar.system.removeStatusItem(pool.removeLast()) }
+        while pool.count < wanted.count { pool.append(makeItem("Braise-\(pool.count + 1)")) }
+        // Les icônes neuves n'ont leur place définitive qu'un instant plus tard.
+        for t in [0.2, 0.8] { DispatchQueue.main.asyncAfter(deadline: .now() + t) { [weak self] in self?.render() } }
+        panel.layout(config.panel)
+        popover.contentSize = panel.size
+        settings?.sync()
+        schedule()
+        render()
+    }
+
+    /// macOS décide où vont les icônes et s'en souvient ; on répartit donc les valeurs dedans, de gauche à droite.
+    private func assign() {
+        let x = pool.map { $0.button?.window?.frame.minX ?? 0 }
+        let sorted = pool.indices.sorted { (x[$0], $0) < (x[$1], $1) }.map { pool[$0] }
+        items = config.grouped ? [:] : Dictionary(uniqueKeysWithValues: zip(config.bar, sorted))
+    }
+    private func makeItem(_ name: String) -> NSStatusItem {
+        let i = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        i.autosaveName = name
+        i.button?.target = self
+        i.button?.action = #selector(clicked(_:))
+        i.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        return i
+    }
+
+    private func schedule() {
+        timer?.invalidate()
+        let every = popover.isShown || settingsOpen ? min(1, config.interval) : config.interval
+        let t = Timer(timeInterval: every, repeats: true) { [weak self] _ in self?.tick() }
+        t.tolerance = every * 0.1
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
+    }
+
+    private func tick() {
+        // Fenêtres fermées, on ne relève que le nécessaire (les capteurs coûtent plus cher).
+        var wanted = Set(AutoPicker.watched).union(config.bar.compactMap(\.metric))
+        if popover.isShown || settingsOpen { wanted = config.available }
+        sysQueue.async {
+            let r = self.system.sample(wanted)
+            DispatchQueue.main.async { self.receive(r) }
+        }
+        if popover.isShown { refreshApps() }
+        if popover.isShown, shown == .wifi { networks.scan(); showNetworks() }
+    }
+
+    private func showNetworks() {
+        guard popover.isShown, shown == .wifi else { return }
+        panel.points.show(networks.list, access: networks.access, searched: networks.searched, joining: networks.joining)
+    }
+
+    /// Rejoint le point d'accès choisi ; demande le mot de passe s'il n'est pas déjà retenu.
+    private func join(_ ap: AccessPoint, retry: Bool = false) {
+        guard !ap.current, networks.joining == nil else { return }
+        func tell(_ title: String, _ text: String) {
+            let a = NSAlert()
+            a.messageText = title
+            a.informativeText = text
+            NSApp.activate(ignoringOtherApps: true)
+            a.runModal()
+        }
+        if networks.isEnterprise(ap.id) {
+            return tell("« \(ap.name) » est un réseau d'entreprise", "Il demande un identifiant : rejoins-le depuis Réglages Système → Wi-Fi.")
+        }
+        var password: String?, keep = false
+        if ap.secured {
+            password = retry ? nil : Networks.password(ap.name)
+            if password == nil {
+                let a = NSAlert(), field = NSSecureTextField(frame: NSRect(x: 0, y: 28, width: 260, height: 24))
+                let box = NSButton(checkboxWithTitle: "Retenir dans le trousseau", target: nil, action: nil), form = NSView(frame: NSRect(x: 0, y: 0, width: 260, height: 54))
+                box.frame = NSRect(x: 0, y: 0, width: 260, height: 20)
+                box.state = .on
+                form.addSubview(field); form.addSubview(box)
+                a.messageText = retry ? "Connexion impossible à « \(ap.name) »" : "Mot de passe de « \(ap.name) »"
+                a.informativeText = (retry ? "Vérifie le mot de passe. " : "") + "Point d'accès \(ap.band), canal \(ap.channel)."
+                a.accessoryView = form
+                a.addButton(withTitle: "Se connecter")
+                a.addButton(withTitle: "Annuler")
+                a.window.initialFirstResponder = field
+                NSApp.activate(ignoringOtherApps: true)
+                guard a.runModal() == .alertFirstButtonReturn, !field.stringValue.isEmpty else { return }
+                password = field.stringValue
+                keep = box.state == .on
+            }
+        }
+        networks.join(ap.id, password: password) { [weak self] failure in
+            switch failure {
+            case nil: if keep, let password { Networks.remember(password, ap.name) }
+            case .gone?: tell("Point d'accès introuvable", "« \(ap.name) » n'est plus à portée.")
+            case .other(let why)?:
+                if ap.secured, !retry { self?.join(ap, retry: true) } else { tell("Connexion impossible à « \(ap.name) »", why) }
+            case .enterprise?: break
+            }
+            self?.tick()
+        }
+    }
+
+    private func receive(_ r: [Metric: Reading]) {
+        readings.merge(r) { $1 }
+        for (m, x) in r {
+            history[m] = Array(((history[m] ?? []) + [x.level]).suffix(Density.samples))
+        }
+        if let s = r[.band]?.split { split = Array((split + [s]).suffix(Density.samples)) }
+        let before = shown
+        auto.feed(r, now: ProcessInfo.processInfo.systemUptime)
+        if popover.isShown, before != shown { panel.show(apps: nil); refreshApps() }
+        render()
+    }
+
+    private func refreshApps() {
+        let m = shown
+        guard m.hasApps, !appsBusy else { return }
+        appsBusy = true
+        appQueue.async {
+            let top = self.apps.top(m)
+            DispatchQueue.main.async {
+                self.appsBusy = false
+                guard self.popover.isShown else { return }
+                if m == self.shown { self.panel.show(apps: top) } else { self.refreshApps() }
+            }
+        }
+    }
+
+    private func render() {
+        assign()
+        var images: [NSImage] = [], tips: [String] = []
+        for s in config.bar {
+            let m = s.metric ?? auto.current
+            let value = readings[m].map { $0.display(m) } ?? "–"
+            let parts = config.parts(s)
+            // Automatique : la place de la plus large des mesures possibles, pour ne pas bouger en changeant de mesure.
+            let room = s != .auto ? 0 : AutoPicker.watched.map {
+                Ember.statusImage($0, history: [], value: "", parts: parts, count: config.columns, density: config.density,
+                                  icon: config.icon(s, $0)).size.width }.max() ?? 0
+            // Le point de liaison garde sa place dès que l'option est active, même avant la première mesure.
+            let link = config.link == .off ? nil : readings[m]?.link?.quality ?? .unknown
+            let img = Ember.pill(Ember.statusImage(m, history: history[m] ?? [], value: value, minWidth: room, split: split, parts: parts, count: config.columns, density: config.density, link: link, icon: config.icon(s, m)),
+                                 config.background.flatMap(Ember.color(hex:)))
+            images.append(img)
+            tips.append("\(m.title) : \(value.replacingOccurrences(of: "\n", with: "  "))" + (readings[m]?.link.map { " · liaison " + $0.quality.title.lowercased() } ?? ""))
+            // macOS centre l'image : la place en plus se répartit de chaque côté.
+            items[s]?.length = config.gap > Config.systemGap ? img.size.width + CGFloat(config.gap) : NSStatusItem.variableLength
+            items[s]?.button?.image = img
+            items[s]?.button?.toolTip = tips.last
+            items[s]?.button?.setAccessibilityLabel("Braise, \(m.title) \(value)")
+        }
+        if let b = group?.button {
+            let row = Ember.row(images, gap: CGFloat(config.gap))
+            segments = zip(config.bar, row.frames).map { ($0, $1) }
+            b.image = row.image
+            b.toolTip = tips.joined(separator: "\n")
+            b.setAccessibilityLabel("Braise, " + tips.joined(separator: ", "))
+        }
+        if popover.isShown { panel.update(readings: readings, history: history, split: split, density: config.density,
+                                              tinted: Set(Metric.allCases.filter { config.parts(.metric($0)).contains(.tinted) }), shown: shown, auto: picked == nil) }
+        if settingsOpen { settings?.update(readings: readings, history: history, split: split, auto: auto.current, images: images) }
+    }
+
+    private func pick(_ m: Metric?) {
+        picked = m
+        panel.show(apps: nil)
+        refreshApps()
+        render()
+        if shown == .wifi { networks.scan(); showNetworks() }
+    }
+
+    // MARK: Interaction
+
+    /// Abscisse du clic dans le bouton. macOS recentre la position portée par l'événement sur l'icône :
+    /// c'est donc le pointeur qui fait foi, et l'événement ne sert que de secours (autre écran, par exemple).
+    private func clickX(in b: NSStatusBarButton, _ e: NSEvent?) -> CGFloat? {
+        guard let w = b.window, let e, e.type == .leftMouseUp || e.type == .rightMouseUp else { return nil }
+        let p = b.convert(w.convertPoint(fromScreen: pointer()), from: nil)
+        if b.bounds.insetBy(dx: -4, dy: -12).contains(p) { return p.x }
+        return e.window === w ? b.convert(e.locationInWindow, from: nil).x : nil
+    }
+
+    /// Info située à l'abscisse `x` du bouton groupé, et sa zone.
+    private func segment(at x: CGFloat, in b: NSStatusBarButton) -> (slot: Slot, frame: NSRect)? {
+        let inset = (b.bounds.width - (b.image?.size.width ?? 0)) / 2
+        guard let s = segments.min(by: { abs($0.frame.midX + inset - x) - $0.frame.width / 2 < abs($1.frame.midX + inset - x) - $1.frame.width / 2 })
+        else { return nil }
+        return (s.slot, NSRect(x: s.frame.minX + inset, y: 0, width: s.frame.width, height: b.bounds.height))
+    }
+
+    @objc private func clicked(_ sender: NSStatusBarButton) {
+        clicks += 1
+        let e = NSApp.currentEvent
+        let slot: Slot, item: NSStatusItem, area: NSRect
+        if let g = group, g.button === sender {
+            // Sans souris (clavier, VoiceOver) : la première info.
+            guard let hit = segment(at: clickX(in: sender, e) ?? 0, in: sender) else { return }
+            (slot, item, area) = (hit.slot, g, hit.frame)
+        } else if let own = items.first(where: { $0.value.button === sender }) {
+            (slot, item, area) = (own.key, own.value, sender.bounds)
+        } else { return }
+        if e?.type == .rightMouseUp || e?.modifierFlags.contains(.control) == true {
+            popover.close()
+            let menu = buildMenu()
+            menu.delegate = self
+            item.menu = menu
+            sender.performClick(nil)
+            return
+        }
+        // Le panneau se ferme dès l'appui : ne pas le rouvrir au relâchement sur la même icône.
+        if let c = closed, c.slot == slot, ProcessInfo.processInfo.systemUptime - c.time < 0.4 { return }
+        let same = popover.isShown && anchor == slot
+        popover.close()
+        if same { return }
+        anchor = slot
+        popover.show(relativeTo: area, of: sender, preferredEdge: .minY)
+        popover.contentViewController?.view.window?.makeKey()
+        pick(slot.metric)
+        schedule()
+        tick()
+    }
+
+    // Détaché après fermeture, sinon le clic gauche ouvrirait aussi le menu.
+    func menuDidClose(_ menu: NSMenu) { DispatchQueue.main.async { (Array(self.items.values) + [self.group].compactMap { $0 }).forEach { $0.menu = nil } } }
+    func popoverWillClose(_ n: Notification) { closed = (anchor, ProcessInfo.processInfo.systemUptime) }
+    func popoverDidClose(_ n: Notification) {
+        guard !popover.isShown else { return }
+        appQueue.async { self.apps.reset() }
+        schedule()
+    }
+
+    @objc private func openSettings() {
+        popover.close()
+        if settings == nil {
+            let s = SettingsController(config)
+            s.onClose = { [weak self] in DispatchQueue.main.async { self?.schedule() } }
+            s.window.center()
+            settings = s
+        }
+        settings?.sync()
+        NSApp.activate(ignoringOtherApps: true)
+        settings?.window.makeKeyAndOrderFront(nil)
+        schedule()
+        render()
+        tick()
+    }
+
+    private func buildMenu() -> NSMenu {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        let set = NSMenuItem(title: "Réglages…", action: #selector(openSettings), keyEquivalent: ",")
+        set.target = self
+        menu.addItem(set)
+        menu.addItem(NSMenuItem(title: "Quitter Braise", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+        return menu
+    }
+    /// Menu invisible (app sans Dock), pour ⌘W et ⌘Q dans la fenêtre de réglages.
+    private func shortcuts() -> NSMenu {
+        let main = NSMenu(), sub = NSMenu(), i = NSMenuItem()
+        sub.addItem(withTitle: "Fermer", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        sub.addItem(withTitle: "Quitter Braise", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        i.submenu = sub
+        main.addItem(i)
+        return main
+    }
+}
+
+// MARK: Outils de développement
+
+extension AppDelegate {
+    /// Parcourt la vraie interface, avec des réglages à part. `shots` : dossier d'images facultatif.
+    func selfTest(shots: URL?) {
+        var ok = true, steps: [(wait: Double, run: () -> Void)] = []
+        func check(_ name: String, _ v: Bool) { print(v ? "ok    " : "ÉCHEC ", name); ok = ok && v }
+        func then(_ wait: Double, _ f: @escaping () -> Void) {
+            steps.append((wait, f))
+        }
+        func shoot(_ v: NSView, _ name: String) {
+            guard let shots else { return }
+            for look in [NSAppearance.Name.aqua, .darkAqua] {
+                let old = v.window?.appearance
+                v.window?.appearance = NSAppearance(named: look)
+                let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds)!
+                v.cacheDisplay(in: v.bounds, to: rep)
+                let img = NSImage(size: v.bounds.size, flipped: false) { r in
+                    NSColor(white: look == .aqua ? 0.96 : 0.15, alpha: 1).setFill()
+                    r.fill()
+                    rep.draw(in: r, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+                    return true
+                }
+                try? pngData(img, scale: 2).write(to: shots.appendingPathComponent("\(name)-\(look == .aqua ? "clair" : "sombre").png"))
+                v.window?.appearance = old
+            }
+        }
+        then(1) {
+            self.popover.behavior = .applicationDefined   // un clic ailleurs ne doit pas fausser le test
+            check("une seule icône par défaut", self.config.bar == [.auto] && self.items.count == 1)
+            let missing = Metric.allCases.filter { !self.config.available.contains($0) }.map(\.title)
+            print("       absents de ce Mac :", missing.isEmpty ? "aucun" : missing.joined(separator: ", "))
+            self.items[.auto]?.button?.performClick(nil)
+            let w = self.items[.auto]?.button?.window
+            print("       icône \(w?.frame ?? .zero), visible : \(w?.occlusionState.contains(.visible) ?? false), panneau ouvert : \(self.popover.isShown)")
+        }
+        // BRAISE_COURT=1 : saute le parcours des mesures pour répéter le reste rapidement.
+        for m in Metric.allCases where ProcessInfo.processInfo.environment["BRAISE_COURT"] == nil {
+            then(1) { if self.config.available.contains(m) { self.panel.press(m) } }
+            then(!m.hasApps ? 0.8 : m == .net || m == .band ? 4 : 2.6) {   // les applis demandent deux relevés
+                guard self.config.available.contains(m), let r = self.readings[m] else { return }
+                check("\(m.title) \(r.display(m).replacingOccurrences(of: "\n", with: " ")), \(self.panel.detailCount) détails, \(m.hasApps ? "\(self.panel.listed?.count ?? -1) applis" : "sans applis")",
+                      self.popover.isShown && self.shown == m && self.panel.detailCount > 0 && (!m.hasApps || self.panel.listed != nil))
+                if !self.popover.isShown { print("         panneau fermé") }
+                for d in r.details { print("         \(d.name) : \(d.name.hasPrefix("IP") ? "(masquée)" : d.value)") }
+                if [.cpu, .band, .wifi, .disk].contains(m) { shoot(self.panel.view, "panneau-\(m.rawValue)") }
+            }
+        }
+        then(0.5) { self.openSettings() }
+        then(1.5) {
+            check("réglages ouverts, panneau refermé", self.settingsOpen && !self.popover.isShown)
+            shoot(self.settings!.window.contentView!, "reglages")
+            self.settings!.toggle(.auto)
+            check("dernière icône protégée", self.items.count == 1)
+            self.settings!.toggle(.metric(.ram))
+            for t in Ember.themes {
+                self.settings!.choosePalette(t.name)
+                check("thème \(t.name)", self.config.palette == t.name && Ember.hex(Ember.color(1)) == t.hex[2] && Ember.hex(Ember.color(0)) == t.hex[0])
+            }
+            self.settings!.setCustom("00FF00FF", "0000FFFF")
+            check("couleurs personnalisées (\(self.config.palette ?? "–"), chargé \(Ember.hex(Ember.color(1)) ?? "–"))", self.config.palette == "00FF00FF-0000FFFF" && Ember.hex(Ember.color(1)) == "0000FFFF")
+            var worst = CGFloat.infinity
+            for t in Ember.themes.map(\.name) + ["00FF00FF-0000FFFF", "FFFFFFFF-000000FF"] {
+                Ember.palette = Ember.palette(t)
+                for (look, ground) in [(NSAppearance.Name.aqua, Ember.paper), (.darkAqua, Ember.slate)] {
+                    NSAppearance(named: look)!.performAsCurrentDrawingAppearance {
+                        for i in 0...10 { worst = min(worst, Ember.contrast(Ember.ink(Double(i) / 10).usingColorSpace(.sRGB)!, ground)) }
+                    }
+                }
+            }
+            Ember.palette = Ember.palette(self.config.palette)
+            check("chiffres teintés lisibles, contraste minimal \(decimal(worst, 1))", worst >= 3.95)
+            let plain = self.config.parts(.metric(.ram))
+            self.settings!.togglePart(.metric(.ram), .tinted)
+            check("teinte activée, reste inchangé", self.config.parts(.metric(.ram)) == plain.union(.tinted) && !self.config.parts(.metric(.cpu)).contains(.tinted))
+            check("seuils de qualité", Quality.signal(-55) == .good && Quality.signal(-70) == .fair && Quality.signal(-82) == .poor
+                  && Quality.internet([20, 30, 25]) == .good && Quality.internet([20, nil, 25]) == .fair && Quality.internet([180, 170]) == .fair
+                  && Quality.internet([20, nil, nil]) == .poor && Quality.internet([nil]) == .poor && Quality.internet([]) == .unknown)
+            self.settings!.choosePalette("Océan")
+            check("liaison désactivée par défaut", self.config.link == .off && self.readings[.band]?.link == nil)
+            self.settings!.chooseLink(.wifi)
+            let base = self.items[.metric(.ram)]!.button!.image!.size.width
+            for d in Density.allCases {
+                self.settings!.chooseDensity(d)
+                let now = self.items[.metric(.ram)]!.button!.image!.size.width
+                check("densité \(d.title.lowercased()) : \(d.count(in: 38)) colonnes en barre, \(d == .normal ? 20 : d.count(in: 117)) en tuile, \(Int(now)) points",
+                      self.config.density == d && abs(now - base) <= 1 && d.count(in: 117) <= Density.samples)
+            }
+            check("ajout de la mémoire", Set(self.items.keys) == [.auto, .metric(.ram)])
+            self.settings!.toggle(.auto)
+            check("retrait du mode automatique", Set(self.items.keys) == [.metric(.ram)])
+            let flat = self.items[.metric(.ram)]!.button!.image!.size
+            self.settings!.togglePart(.metric(.ram), .stacked)
+            let stack = self.items[.metric(.ram)]!.button!.image!.size
+            check("valeur sous le libellé : \(Int(flat.width)) → \(Int(stack.width)) points", stack.width < flat.width && stack.height > flat.height)
+            let w = stack.width
+            self.settings!.togglePart(.metric(.ram), .columns)
+            check("colonnes masquées, icône plus étroite", self.items[.metric(.ram)]!.button!.image!.size.width < w)
+            let bare = self.items[.metric(.ram)]!.button!.image!.size.width
+            self.settings!.chooseBackdrop("Prune")
+            check("fond prune", self.config.background == "45203AFF" && self.items[.metric(.ram)]!.button!.image!.size.width == bare + 16)
+            self.settings!.chooseBackdrop("Aucun")
+            check("fond retiré", self.config.background == nil && self.items[.metric(.ram)]!.button!.image!.size.width == bare)
+            self.settings!.chooseBackdrop("Nuit")
+            self.settings!.chooseIcon(.metric(.ram), "Couches")
+            check("icône à la place du libellé", self.config.icon(.metric(.ram), .ram) == "square.stack.3d.up" && self.config.icon(.metric(.cpu), .cpu) == nil)
+            self.settings!.chooseIcon(.metric(.ram), "Texte")
+            check("retour au texte, même largeur", self.config.icon(.metric(.ram), .ram) == nil && self.items[.metric(.ram)]!.button!.image!.size.width == bare + 16)
+            self.settings!.chooseIcon(.auto, "Icône")
+            check("icône en mode automatique", self.config.icon(.auto, .gpu) == "display")
+            check("Wi-Fi : icône seule par défaut", self.config.icon(.metric(.wifi), .wifi) == "wifi" && self.config.parts(.metric(.wifi)) == .label)
+            self.settings!.chooseIcon(.metric(.cpu), "Puce")
+            let n = self.panel.tileCount
+            self.settings!.togglePanel(.gpu)
+            check("tuile retirée du panneau", self.panel.tileCount == n - 1)
+            self.settings!.showAll()
+        }
+        then(2.5) {
+            let l = self.readings[.band]?.link
+            check("signal Wi-Fi : \(l?.quality.title ?? "–")", l != nil && l!.quality != .unknown)
+            for d in l?.details ?? [] { print("         \(d.name) : \(d.value)") }
+            self.settings!.chooseLink(.internet)
+        }
+        then(8) {
+            let l = self.readings[.band]?.link
+            check("liaison Internet : \(l?.quality.title ?? "–")", l != nil && l!.quality != .unknown)
+            for d in l?.details ?? [] { print("         \(d.name) : \(d.value)") }
+            check("tout afficher : \(self.items.count) icônes", self.items.count == self.config.available.count)
+            for s in self.config.bar { print("         \(s.title) à x=\(Int(self.items[s]?.button?.window?.frame.minX ?? -1))") }
+            check("menu réduit à l'essentiel", self.buildMenu().items.map(\.title) == ["Réglages…", "Quitter Braise"])
+            shoot(self.settings!.window.contentView!, "reglages-tout")
+            for m in [Metric.cpu, .temp, .fan] {
+                let v = NSImageView(frame: NSRect(x: 0, y: 0, width: 130, height: 26))
+                v.image = Ember.statusImage(m, history: [0.1, 0.2, 0.4, 0.7, 1, 0.8, 0.5, 0.3], value: m == .cpu ? "38 %" : m == .temp ? "47 °C" : "2350 tr/min",
+                                            parts: [.all, .stacked])
+                let w = NSWindow(contentRect: v.frame, styleMask: .borderless, backing: .buffered, defer: false)
+                w.isReleasedWhenClosed = false
+                w.contentView = v
+                shoot(v, "empile-\(m.rawValue)")
+            }
+            let tight = Parts([.label, .value, .stacked])
+            func width(_ m: Metric, _ v: String, _ p: Parts, _ least: CGFloat = 0) -> CGFloat { Ember.statusImage(m, history: [], value: v, minWidth: least, parts: p).size.width }
+            let layouts: [Parts] = [.all, tight, [.all, .stacked], [.value], [.label, .value], [.columns, .value]]
+            check("largeur constante quelle que soit la valeur", Metric.allCases.allSatisfy { m in
+                layouts.allSatisfy { p in Set(["–", "2", m.widest, "123456789 tr/min"].map { width(m, $0, p) }).count == 1 } })
+            check("toutes les icônes existent", Metric.allCases.allSatisfy { m in
+                m.icons.allSatisfy { NSImage(systemSymbolName: $0.symbol, accessibilityDescription: nil) != nil } })
+            let (above, beside) = (Ember.statusImage(.ram, history: [], value: "5 %", parts: tight, icon: "memorychip").size,
+                                   Ember.statusImage(.ram, history: [], value: "5 %", parts: [.label, .value], icon: "memorychip").size)
+            check("icône empilée ou à gauche : \(Int(above.width)) et \(Int(beside.width)) points", above.width < beside.width && above.height > beside.height)
+            check("légende du stockage", PanelController.ratio("611 Go", "995 Go") == "611 / 995 Go" && PanelController.ratio("611 Go", "2,0 To") == "611 Go / 2,0 To")
+            // Barre de stockage presque vide, moyenne, pleine, dans chaque thème.
+            let bars = NSImageView(frame: NSRect(x: 0, y: 0, width: 440, height: 180))
+            bars.image = NSImage(size: bars.frame.size, flipped: false) { _ in
+                let old = Ember.palette
+                for (i, t) in Ember.themes.enumerated() {
+                    Ember.palette = Ember.palette(t.name)
+                    for (j, v) in [0.04, 0.5, 0.97].enumerated() {
+                        Ember.gauge(v, in: NSRect(x: 8 + CGFloat(j) * 145, y: 150 - CGFloat(i) * 34, width: 117, height: 20), [("611 / 995 Go", .center)], size: 10.5)
+                    }
+                }
+                Ember.palette = old
+                return true
+            }
+            let stage5 = NSWindow(contentRect: bars.frame, styleMask: .borderless, backing: .buffered, defer: false)
+            stage5.isReleasedWhenClosed = false
+            stage5.contentView = bars
+            shoot(bars, "stockage")
+            // Liste de points d'accès fictifs.
+            let points = AccessPointList(frame: NSRect(x: 0, y: 0, width: 443, height: 158))
+            func ap(_ id: String, _ n: String, _ l: Double, _ now: Bool = false) -> AccessPoint {
+                AccessPoint(id: "aa:bb:cc:dd:0\(id):1\(id)", name: n, level: l, band: l > 0.5 ? "5 GHz" : "2,4 GHz", channel: l > 0.5 ? 36 : 6, secured: true, current: now) }
+            let near = [ap("1", "Maison", 0.9, true), ap("2", "Maison", 0.55), ap("3", "Atelier", 0.4), ap("4", "Un nom de réseau vraiment très long pour cette ligne", 0.2)]
+            let stage6 = NSWindow(contentRect: points.frame, styleMask: .borderless, backing: .buffered, defer: false)
+            stage6.isReleasedWhenClosed = false
+            stage6.contentView = points
+            points.show(near, access: .granted, searched: true, joining: near[2].id, hovering: false)
+            shoot(points, "points-acces")
+            points.show([near[3], near[1], near[0]], access: .granted, searched: true, joining: nil, hovering: true)
+            check("liste stable sous le pointeur", points.order == [near[0], near[1], near[3]].map(\.id))
+            points.show([near[3], near[1], near[0]], access: .granted, searched: true, joining: nil, hovering: false)
+            check("liste triée sinon", points.order == [near[3], near[1], near[0]].map(\.id))
+            points.show([], access: .unasked, searched: false, joining: nil, hovering: false)
+            check("sans autorisation, aucune ligne", points.count == 0)
+            check("arcs Wi-Fi selon la réception", [-50.0, -65, -66, -75, -76, -85, -86, -110].map { SystemSampler.arcs(SystemSampler.reception($0)) } == [3, 3, 2, 2, 1, 1, 0, 0]
+                  && SystemSampler.arcs(0) == nil)
+            check("largeur constante avec icône", Metric.allCases.allSatisfy { m in m.icons.allSatisfy { i in layouts.allSatisfy { p in
+                Set([("–", []), ("5 %", [0.05]), (m.widest, [1])].map { (v: String, h: [Double]) in
+                    Ember.statusImage(m, history: h, value: v, parts: p, icon: i.symbol).size.width }).count == 1 } } })
+            // Planche des icônes : à côté de la valeur, empilées, puis les états du Wi-Fi.
+            let board = NSView(frame: NSRect(x: 0, y: 0, width: 620, height: 230))
+            func lay(_ imgs: [NSImage], _ y: CGFloat) {
+                var x: CGFloat = 6
+                for i in imgs { let v = NSImageView(frame: NSRect(x: x, y: y, width: i.size.width, height: 24)); v.image = i; board.addSubview(v); x += i.size.width + 10 }
+            }
+            for k in 0..<3 {
+                let set = Metric.allCases.filter { $0.icons.count > k && $0 != .wifi && $0 != .band }
+                lay(set.map { Ember.statusImage($0, history: [], value: "5", parts: .label, icon: $0.icons[k].symbol) }, 200 - CGFloat(k) * 26)
+                lay(set.prefix(9).map { Ember.pill(Ember.statusImage($0, history: [], value: "38 %", parts: tight, icon: $0.icons[k].symbol), Ember.color(hex: k == 1 ? "F3E3C8FF" : "16294DFF")) }, 120 - CGFloat(k) * 28)
+            }
+            let air: [[Double]] = [[0.9], [0.6], [0.4], [0.1], [0], []]
+            lay(air.map { Ember.statusImage(.wifi, history: $0, value: "", parts: .label, icon: "wifi") }
+                + air.map { Ember.statusImage(.wifi, history: $0, value: "\(Int(($0.last ?? 0) * 100)) %", parts: tight.union(.tinted), icon: "wifi") }
+                + [Ember.statusImage(.wifi, history: [0.6], value: "60 %", icon: "wifi"), Ember.statusImage(.cpu, history: [0.3, 0.6], value: "60 %", icon: "cpu")], 28)
+            let stage4 = NSWindow(contentRect: board.frame, styleMask: .borderless, backing: .buffered, defer: false)
+            stage4.isReleasedWhenClosed = false
+            stage4.contentView = board
+            shoot(board, "icones")
+            check("largeur constante en mode automatique", layouts.allSatisfy { p in
+                let room = AutoPicker.watched.map { width($0, "", p) }.max()!
+                return AutoPicker.watched.allSatisfy { width($0, "5 %", p, room) == room } })
+            // Toutes les valeurs que Braise peut écrire doivent tenir sans être réduites.
+            let digits: [NSAttributedString.Key: Any] = [.font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium)]
+            check("place réservée suffisante pour les débits", (0...9).allSatisfy { e in [1.0, 9.94, 99.4].allSatisfy { k in
+                let s = formatValue(.net, min(k * pow(10, Double(e)), 999e6)) as NSString
+                return s.size(withAttributes: digits).width <= (Metric.net.widest as NSString).size(withAttributes: digits).width } })
+            let strip = NSImageView(frame: NSRect(x: 0, y: 0, width: 300, height: 30))
+            strip.image = Ember.row([(.cpu, "38 %"), (.ram, "73 %"), (.net, "2 Ko/s"), (.temp, "47 °C"), (.power, "6,2 W")].map { (m: Metric, v: String) in
+                Ember.pill(Ember.statusImage(m, history: [], value: v, parts: tight), Ember.color(hex: "16294DFF")) }, gap: 4).image
+            // Graphes fictifs aux trois densités, icônes puis tuiles.
+            let wave = (0..<Density.samples).map { 0.45 + 0.35 * sin(Double($0) / 4) + 0.15 * sin(Double($0) * 1.7) }
+            let two = wave.map { (down: $0, up: 1 - $0) }
+            let demo = NSView(frame: NSRect(x: 0, y: 0, width: 480, height: 170))
+            for (i, d) in Density.allCases.enumerated() {
+                for (k, m) in [Metric.cpu, .band].enumerated() {
+                    let icon = NSImageView(frame: NSRect(x: 10 + i * 157, y: 138 - k * 28, width: 145, height: 24))
+                    icon.image = Ember.statusImage(m, history: wave, value: m == .cpu ? "38 %" : "↓ 12 Mo/s\n↑ 340 Ko/s", split: two, density: d)
+                    demo.addSubview(icon)
+                }
+                let t = TileView(.cpu, frame: NSRect(x: 10 + i * 157, y: 8, width: 141, height: 92))
+                t.history = wave; t.value = "38 %"; t.density = d
+                demo.addSubview(t)
+            }
+            let stage = NSWindow(contentRect: demo.frame, styleMask: .borderless, backing: .buffered, defer: false)
+            stage.isReleasedWhenClosed = false
+            stage.contentView = demo
+            shoot(demo, "densite")
+            let themed = NSView(frame: NSRect(x: 0, y: 0, width: 480, height: 200)), current = Ember.palette
+            // Une image par thème, figée tout de suite : la palette est lue au moment du dessin.
+            for (i, t) in Ember.themes.enumerated() {
+                Ember.palette = Ember.palette(t.name)
+                let img = Ember.pill(Ember.statusImage(.cpu, history: (0..<12).map { Double($0) / 11 }, value: "38 %", count: 12), Ember.color(hex: "3A414DFF"))
+                let v = NSImageView(frame: NSRect(x: 10, y: 165 - i * 34, width: 190, height: 30))
+                v.image = NSImage(data: pngData(img, scale: 3)).map { $0.size = img.size; return $0 }
+                themed.addSubview(v)
+            }
+            Ember.palette = current
+            for (i, q) in [Quality.good, .fair, .poor, .unknown].enumerated() {
+                let v = NSImageView(frame: NSRect(x: 210, y: 165 - i * 34, width: 150, height: 30))
+                v.image = Ember.statusImage(.band, history: [], value: "↓ 12 Mo/s\n↑ 340 Ko/s", split: two, density: .high, link: q)
+                themed.addSubview(v)
+            }
+            let tb = TileView(.band, frame: NSRect(x: 330, y: 100, width: 141, height: 92))
+            tb.value = "↓ 12 Mo/s\n↑ 340 Ko/s"; tb.split = two; tb.link = Link(quality: .good, details: [])
+            themed.addSubview(tb)
+            let stage2 = NSWindow(contentRect: themed.frame, styleMask: .borderless, backing: .buffered, defer: false)
+            stage2.isReleasedWhenClosed = false
+            stage2.contentView = themed
+            shoot(themed, "themes")
+            // Chiffres teintés : chaque thème, du calme au chargé, sur fond clair et sombre.
+            let inkView = NSView(frame: NSRect(x: 0, y: 0, width: 560, height: 210))
+            for (i, t) in Ember.themes.enumerated() {
+                Ember.palette = Ember.palette(t.name)
+                for (g, ground) in ["3A414DFF", "FFFFFFFF"].enumerated() {
+                    let row = Ember.row([(0.05, "5 %"), (0.4, "40 %"), (0.7, "70 %"), (1.0, "100 %")].map { l, v in
+                        Ember.pill(Ember.statusImage(.ram, history: [l], value: v, parts: [.label, .value, .stacked, .tinted]), Ember.color(hex: ground)) }, gap: 4).image
+                    let v = NSImageView(frame: NSRect(x: 5 + g * 215, y: 175 - i * 34, width: 210, height: 30))
+                    v.image = NSImage(data: pngData(row, scale: 3)).map { $0.size = row.size; return $0 }
+                    inkView.addSubview(v)
+                }
+            }
+            Ember.palette = current
+            let bandInk = Ember.pill(Ember.statusImage(.band, history: [], value: "↓ 12 Mo/s\n↑ 340 Ko/s", split: [(0.95, 0.1)], parts: [.label, .value, .tinted], link: .good), Ember.slate)
+            let bv = NSImageView(frame: NSRect(x: 435, y: 175, width: 120, height: 30))
+            bv.image = bandInk
+            inkView.addSubview(bv)
+            let stage3 = NSWindow(contentRect: inkView.frame, styleMask: .borderless, backing: .buffered, defer: false)
+            stage3.isReleasedWhenClosed = false
+            stage3.contentView = inkView
+            shoot(inkView, "teintes")
+            let holder = NSWindow(contentRect: strip.frame, styleMask: .borderless, backing: .buffered, defer: false)
+            holder.isReleasedWhenClosed = false
+            holder.contentView = strip
+            shoot(strip, "serre")
+            for b in Ember.backgrounds {
+                let v = NSImageView(frame: NSRect(x: 0, y: 0, width: 150, height: 30))
+                v.image = Ember.pill(Ember.statusImage(.cpu, history: [0.1, 0.2, 0.4, 0.7, 1, 0.8, 0.5, 0.3], value: "38 %", parts: [.all, .stacked]), Ember.color(hex: b.hex))
+                let w = NSWindow(contentRect: v.frame, styleMask: .borderless, backing: .buffered, defer: false)
+                w.isReleasedWhenClosed = false
+                w.contentView = v
+                shoot(v, "fond-\(b.name)")
+            }
+            // L'icône seule, avec un trafic fictif dans les deux sens.
+            let v = NSImageView(frame: NSRect(x: 0, y: 0, width: 150, height: 26))
+            v.image = Ember.statusImage(.band, history: [], value: "↓ 12 Mo/s\n↑ 340 Ko/s",
+                                        split: [(0.2, 0.1), (0.5, 0.2), (0.8, 0.3), (1, 0.5), (0.7, 0.9), (0.4, 0.6), (0.6, 0.3), (0.8, 0.5)])
+            let w = NSWindow(contentRect: v.frame, styleMask: .borderless, backing: .buffered, defer: false)
+            w.isReleasedWhenClosed = false
+            w.contentView = v
+            shoot(v, "barre-band")
+            self.settings!.slide(30)
+            check("séparation 30 : icônes élargies", self.group == nil && self.config.bar.allSatisfy { s in
+                self.items[s]!.length == self.items[s]!.button!.image!.size.width + 30 })
+            self.config.bar = [.metric(.cpu), .metric(.ram), .metric(.band)]
+            self.settings!.slide(4)
+            let sum = self.config.bar.count - 1
+            check("séparation 4 : une icône groupée", self.group != nil && self.items.isEmpty && self.segments.count == 3
+                  && self.group!.button!.image!.size.width == self.segments.reduce(CGFloat(sum * 4)) { $0 + $1.frame.width })
+        }
+        then(1.5) {
+            let b = self.group!.button!, inset = (b.bounds.width - b.image!.size.width) / 2
+            check("chaque info garde son clic", self.segments.allSatisfy { self.segment(at: $0.frame.midX + inset, in: b)?.slot == $0.slot })
+            shoot(self.settings!.window.contentView!, "reglages-serre")
+            // Glisse la 3e valeur jusqu'au bord gauche de l'aperçu, avec de vrais événements souris.
+            let p = self.settings!.preview
+            func mouse(_ t: NSEvent.EventType, _ x: CGFloat) -> NSEvent {
+                NSEvent.mouseEvent(with: t, location: p.convert(NSPoint(x: x, y: p.bounds.midY), to: nil), modifierFlags: [], timestamp: 0,
+                                   windowNumber: p.window!.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+            }
+            let from = p.frames()[2].frame.midX, to = p.frames()[0].frame.minX
+            p.mouseDown(with: mouse(.leftMouseDown, from))
+            p.mouseDragged(with: mouse(.leftMouseDragged, p.frames()[1].frame.midX - 30))
+            check("en cours de glisser : la barre ne bouge pas encore", self.config.bar == [.metric(.cpu), .metric(.ram), .metric(.band)]
+                  && p.frames().map(\.slot) == [.metric(.cpu), .metric(.band), .metric(.ram)])
+            shoot(self.settings!.window.contentView!, "reglages-glisser")
+            p.mouseDragged(with: mouse(.leftMouseDragged, to))
+            p.mouseUp(with: mouse(.leftMouseUp, to))
+            check("glisser-déposer : bande passante en premier", self.config.bar == [.metric(.band), .metric(.cpu), .metric(.ram)]
+                  && self.segments.map(\.slot) == self.config.bar)
+            p.mouseDown(with: mouse(.leftMouseDown, p.frames()[1].frame.midX))
+            p.mouseUp(with: mouse(.leftMouseUp, p.frames()[1].frame.midX))
+            check("simple clic : ordre inchangé", self.config.bar == [.metric(.band), .metric(.cpu), .metric(.ram)])
+            self.settings!.window.close()
+        }
+        // Comme macOS : l'événement arrive au centre de l'icône, seul le pointeur est au bon endroit.
+        for k in 0..<3 {
+            then(0.8) {
+                let b = self.group!.button!, inset = (b.bounds.width - b.image!.size.width) / 2
+                let at = b.convert(NSPoint(x: self.segments[k].frame.midX + inset, y: b.bounds.midY), to: nil)
+                self.pointer = { b.window!.convertPoint(toScreen: at) }
+                let center = b.convert(NSPoint(x: b.bounds.midX, y: b.bounds.midY), to: nil)
+                for t in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                    NSApp.postEvent(NSEvent.mouseEvent(with: t, location: center, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                       windowNumber: b.window!.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!, atStart: false)
+                }
+            }
+            then(1) {
+                let want = self.segments[k].slot.metric!
+                check("clic sur \(want.title) : panneau sur \(self.shown.title) (clics reçus : \(self.clicks), ouvert : \(self.popover.isShown), bouton x=\(Int(self.group!.button!.window!.frame.minX)), visible : \(self.group!.button!.window!.occlusionState.contains(.visible)))", self.popover.isShown && self.shown == want)
+            }
+        }
+        then(0.5) {
+            self.popover.close()
+            self.settings!.slide(16)
+            check("séparation 16 : icônes de macOS", self.group == nil && self.items.count == 3)
+        }
+        func positions() -> [Slot] {
+            self.items.sorted { $0.value.button!.window!.frame.minX < $1.value.button!.window!.frame.minX }.map(\.key)
+        }
+        then(1.5) {
+            check("icônes séparées, ordre à l'écran : \(positions().map(\.title).joined(separator: ", "))", positions() == self.config.bar)
+            self.config.bar = [.metric(.ram), .metric(.band), .metric(.cpu)]
+        }
+        then(1.5) {
+            check("nouvel ordre à l'écran : \(positions().map(\.title).joined(separator: ", "))", positions() == self.config.bar)
+            self.config.bar += [.metric(.disk)]
+        }
+        then(1.5) {
+            check("ajout à droite : \(positions().map(\.title).joined(separator: ", "))", positions() == self.config.bar)
+            self.settings!.resetAll()
+            check("retour aux réglages par défaut", Set(self.items.keys) == [.auto] && self.config.background == nil)
+            self.settings!.window.close()
+        }
+        then(1) { check("réglages refermés", !self.settingsOpen); exit(ok ? 0 : 1) }
+        // Chaque étape n'est programmée qu'après la précédente : macOS décale les échéances lointaines (~10 %).
+        func next(_ i: Int) {
+            guard i < steps.count else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + steps[i].wait) { steps[i].run(); next(i + 1) }
+        }
+        next(0)
+    }
+}
+
+let args = CommandLine.arguments
+let app = NSApplication.shared
+if args.count == 3, args[1] == "--iconset" {
+    let dir = URL(fileURLWithPath: args[2])
+    for s in [16, 32, 128, 256, 512] {
+        try pngData(Ember.appIcon(CGFloat(s))).write(to: dir.appendingPathComponent("icon_\(s)x\(s).png"))
+        try pngData(Ember.appIcon(CGFloat(s * 2))).write(to: dir.appendingPathComponent("icon_\(s)x\(s)@2x.png"))
+    }
+} else {
+    let testing = args.count > 1 && args[1] == "--selftest", suite = "local.braise.selftest"
+    let store = testing ? UserDefaults(suiteName: suite)! : .standard
+    if testing { store.removePersistentDomain(forName: suite); setbuf(stdout, nil) }
+    let delegate = AppDelegate(store: store)
+    app.delegate = delegate
+    app.setActivationPolicy(.accessory)
+    if testing { delegate.selfTest(shots: args.count > 2 ? URL(fileURLWithPath: args[2]) : nil) }
+    app.run()
+}
