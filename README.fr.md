@@ -27,7 +27,9 @@ Moniteur d'activité pour la barre des menus du Mac : CPU, GPU, mémoire, donné
 ## Fonctions
 
 - **Clic** sur une icône : panneau avec les tuiles choisies, le détail de la mesure et les applis les plus gourmandes.
-- **Clic droit** : ouvrir les réglages, quitter.
+- **Clic droit** : ouvrir les réglages, les mises à jour, quitter.
+- **Mises à jour** (clic droit → Mises à jour…) : affiche la version disponible et ses notes. Au choix : recherche manuelle, être prévenu
+  (une recherche par jour, réglage de départ), ou installation automatique. Braise télécharge la version sur GitHub, la vérifie, se remplace et se rouvre.
 - **Wi-Fi** : la fiche liste les points d'accès à portée ; un clic en rejoint un. macOS exige pour cela l'autorisation
   de localisation (Braise ne lit pas la position). Les mots de passe retenus vont dans le trousseau.
 - **Données** : la fiche montre les données reçues et envoyées depuis la dernière remise à zéro, au total et par appli, même après un redémarrage.
@@ -48,7 +50,7 @@ Moniteur d'activité pour la barre des menus du Mac : CPU, GPU, mémoire, donné
 
 macOS 13 ou plus récent, sur Mac Apple Silicon (M1 ou plus récent).
 
-1. Télécharger `Braise-1.7.1.dmg` depuis la page [Releases](https://github.com/bobmorane83/Braise/releases), l'ouvrir et glisser Braise dans Applications.
+1. Télécharger `Braise-1.8.dmg` depuis la page [Releases](https://github.com/bobmorane83/Braise/releases), l'ouvrir et glisser Braise dans Applications.
 2. Ouvrir Braise. L'app n'est pas notariée par Apple : macOS la bloque la première fois.
    Aller alors dans Réglages Système → Confidentialité et sécurité, puis cliquer sur « Ouvrir quand même ».
 
@@ -57,8 +59,8 @@ macOS 13 ou plus récent, sur Mac Apple Silicon (M1 ou plus récent).
 Créer l'image disque : `./paquet.sh`. Compiler seulement : `./build.sh` (Command Line Tools suffisent), puis ouvrir `build/Braise.app`.
 Tester (Braise fermée, sinon la place manque dans la barre) : `./test.sh`
 
-Aucune mesure ne quitte le Mac. Seule l'option « Qualité de liaison : Internet », désactivée par défaut, envoie un ping
-à 1.1.1.1 (Cloudflare) toutes les 15 secondes, ou 5 en cas de doute. Limites : le détail CPU et mémoire ne couvre que les processus
+Aucune mesure ne quitte le Mac. Une fois par jour, sauf en « Recherche manuelle », Braise demande à GitHub le numéro de la dernière version.
+L'option « Qualité de liaison : Internet », désactivée par défaut, envoie un ping à 1.1.1.1 (Cloudflare) toutes les 15 secondes, ou 5 en cas de doute. Limites : le détail CPU et mémoire ne couvre que les processus
 de votre session (macOS réserve les autres à l'administrateur) ; signature locale, non notarisée.
 
 ## Licence

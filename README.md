@@ -27,7 +27,9 @@ Wi-Fi reception, storage, disk reads and writes, battery, temperature, fans and 
 ## Features
 
 - **Click** an icon: a panel opens with the tiles you chose, the details of that item and the top apps.
-- **Right-click**: open Settings, quit.
+- **Right-click**: open Settings, open Updates, quit.
+- **Updates** (right-click → Updates…): shows the available version and its release notes. Choose to check manually, to be notified
+  (one check a day, the default), or to have new versions installed automatically. Braise downloads the version from GitHub, checks it, replaces itself and reopens.
 - **Wi-Fi**: the Wi-Fi page lists the access points in range; click one to join it. macOS requires the Location Services
   permission for this (Braise does not read your location). Remembered passwords are stored in your keychain.
 - **Data**: its page shows the data received and sent since the last reset, in total and by app, even across restarts.
@@ -47,7 +49,7 @@ Wi-Fi reception, storage, disk reads and writes, battery, temperature, fans and 
 
 macOS 13 or later, on an Apple Silicon Mac (M1 or later).
 
-1. Download `Braise-1.7.1.dmg` from the [Releases](https://github.com/bobmorane83/Braise/releases) page, open it and drag Braise to Applications.
+1. Download `Braise-1.8.dmg` from the [Releases](https://github.com/bobmorane83/Braise/releases) page, open it and drag Braise to Applications.
 2. Open Braise. The app is not notarized by Apple, so macOS blocks it the first time.
    Go to System Settings → Privacy & Security and click “Open Anyway”.
 
@@ -56,8 +58,8 @@ macOS 13 or later, on an Apple Silicon Mac (M1 or later).
 Create the disk image: `./paquet.sh`. Build only: `./build.sh` (the Command Line Tools are enough), then open `build/Braise.app`.
 Test (quit Braise first, or the menu bar runs out of room): `./test.sh`
 
-No measurement ever leaves your Mac. Only the “Link quality: Internet” option, off by default, sends a ping
-to 1.1.1.1 (Cloudflare) every 15 seconds, or 5 when in doubt. Limitations: CPU and memory details only cover the processes
+No measurement ever leaves your Mac. Once a day, unless you choose “Check manually”, Braise asks GitHub for the latest version number.
+The “Link quality: Internet” option, off by default, sends a ping to 1.1.1.1 (Cloudflare) every 15 seconds, or 5 when in doubt. Limitations: CPU and memory details only cover the processes
 of your own session (macOS reserves the others for administrators); the app is signed locally, not notarized.
 Code comments and test output are in French.
 

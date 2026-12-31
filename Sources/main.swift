@@ -41,6 +41,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     let popover = NSPopover()
     let panel = PanelController()
     var settings: SettingsController?
+    let updater: Updater
+    var updates: UpdateController?   // fenêtre « Mises à jour »
     let system: SystemSampler
     let traffic: AppTraffic
     let networks = Networks()
@@ -71,6 +73,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         self.store = store
         system = SystemSampler(store: store)
         traffic = AppTraffic(store: store)
+        updater = Updater(store: store)
         Language.current = Language.saved(in: store).resolved
         super.init()
     }
@@ -99,6 +102,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
         NSApp.mainMenu = shortcuts()
         traffic.start()
+        updater.onChange = { [weak self] in self?.updates?.sync() }
+        updater.onOpen = { [weak self] in self?.showUpdates() }
+        updater.isBusy = { [weak self] in self.map { $0.popover.isShown || $0.settingsOpen || $0.openMenu != nil || $0.updates?.window.isVisible == true } ?? false }
+        #if !AUTOTEST
+        updater.start()
+        #endif
         apply()
     }
     func applicationWillTerminate(_ n: Notification) {
@@ -115,6 +124,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         if spoken != Language.current {
             Language.current = spoken
             NSApp.mainMenu = shortcuts()
+            rebuildUpdates()
             DispatchQueue.main.async { self.rebuildSettings() }   // la liste qui vient de servir est dans cette fenêtre
         }
         let mode = config.link
@@ -594,12 +604,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         if !open { tick() }
     }
 
+    /// Fenêtre des mises à jour. Ne prend pas le clavier d'elle-même : elle peut s'ouvrir sans qu'on l'ait demandée.
+    func showUpdates() {
+        popover.close()
+        if updates == nil { updates = UpdateController(updater) }
+        updates?.sync()
+        updates?.window.orderFrontRegardless()
+    }
+    @objc func openUpdates() {
+        showUpdates()
+        NSApp.activate(ignoringOtherApps: true)
+        updates?.window.makeKeyAndOrderFront(nil)
+        if updater.release == nil { updater.check(byHand: true) }
+    }
+    /// Autre langue : la fenêtre est refaite au même endroit.
+    func rebuildUpdates() {
+        guard let old = updates else { return }
+        updates = nil
+        if old.window.isVisible { showUpdates(); updates?.window.setFrameOrigin(old.window.frame.origin) }
+        old.window.close()
+    }
+
     func buildMenu() -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
         let set = NSMenuItem(title: tr("Réglages…", "Settings…"), action: #selector(openSettings), keyEquivalent: ",")
         set.target = self
         menu.addItem(set)
+        let new = NSMenuItem(title: updater.release.map { tr("Installer Braise \($0.version)…", "Install Braise \($0.version)…") } ?? tr("Mises à jour…", "Updates…"), action: #selector(openUpdates), keyEquivalent: "")
+        new.target = self
+        menu.addItem(new)
         menu.addItem(NSMenuItem(title: tr("Quitter Braise", "Quit Braise"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         return menu
     }
@@ -650,6 +684,22 @@ if args.count == 3, args[1] == "--iconset" {
     print("avant :", s.status.rawValue)
     if args.last == "oui", i < args.count - 1 { do { try s.register() } catch { print("refus :", error) } }
     print("après :", s.status.rawValue, "(1 = active)")
+} else if args.contains("--mise-a-jour") {   // `--mise-a-jour [installer]` : cherche une version plus récente, et l'installe
+    let u = Updater(store: UserDefaults(suiteName: "local.braise.essai")!)
+    setbuf(stdout, nil)
+    print("version", u.version, "dans", u.target.path)
+    u.onChange = {
+        print("état :", u.state, u.release?.version ?? "")
+        switch u.state {
+        case .available: if args.last == "installer" { DispatchQueue.main.async { u.install() } } else { exit(0) }
+        case .current: exit(0)
+        case .failed: exit(1)
+        default: break
+        }
+    }
+    app.setActivationPolicy(.accessory)
+    DispatchQueue.main.async { u.check(byHand: true) }
+    app.run()
 } else if args.contains("--wifi") {
     app.setActivationPolicy(.accessory)
     wifiReport()

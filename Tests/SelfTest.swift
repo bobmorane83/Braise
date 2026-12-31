@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 
 /// Compilé seulement par `./test.sh`, jamais dans l'app publiée.
 extension AppDelegate {
@@ -130,7 +131,7 @@ extension AppDelegate {
             for d in l?.details ?? [] { print("         \(d.name) : \(d.value)") }
             check("tout afficher : \(self.items.count) icônes", self.items.count == self.config.available.count)
             for s in self.config.bar { print("         \(s.title) à x=\(Int(self.items[s]?.button?.window?.frame.minX ?? -1))") }
-            check("menu réduit à l'essentiel", self.buildMenu().items.map(\.title) == ["Réglages…", "Quitter Braise"])
+            check("menu réduit à l'essentiel", self.buildMenu().items.map(\.title) == ["Réglages…", "Mises à jour…", "Quitter Braise"])
             shoot(self.settings!.window.contentView!, "reglages-tout")
             let s = self.settings!
             for i in self.config.bar {
@@ -530,7 +531,7 @@ extension AppDelegate {
             check("réglages en anglais, sans relancer", self.settingsOpen && self.settings!.window.title == "Braise Settings" && self.config.language == .en)
             check("aucun texte français restant \(left)", left.isEmpty && now.count > 80)
             print("       identiques dans les deux langues :", before.intersection(now).filter { $0.rangeOfCharacter(from: .letters) != nil }.sorted().joined(separator: " | "))
-            check("menu en anglais", self.buildMenu().items.map(\.title) == ["Settings…", "Quit Braise"])
+            check("menu en anglais", self.buildMenu().items.map(\.title) == ["Settings…", "Updates…", "Quit Braise"])
             check("nombres anglais", formatValue(.net, 1.8e6) == "1.8 MB/s" && percent(0.5) == "50%" && formatValue(.power, 4.5) == "4.5 W" && formatValue(.fan, 1200) == "1200 rpm")
             let all = self.readings.flatMap { [$0.value.display($0.key)] + $0.value.details.flatMap { [$0.name, $0.value] } }
             check("mesures en anglais \(foreign(all))", foreign(all).isEmpty && !all.contains { $0.contains(" Mo") || $0.contains(" Go") || $0.contains(" %") })
@@ -792,8 +793,11 @@ extension AppDelegate {
             check("alerte : arrêtée quand le panneau se ferme", self.blinkTimer == nil)
             self.config.alerts = []
         }
+        updateSteps(then, check, shoot)
         then(0.5) {
             self.config.language = .fr
+            check("mises à jour : fenêtre refaite en français", self.updates?.window.isVisible == true && self.updates?.action.title == "Installer et relancer")
+            self.updates?.window.close()
             check("retour au français", percent(0.5) == "50 %" && self.buildMenu().items.first?.title == "Réglages…")
             exit(ok ? 0 : 1)
         }
@@ -803,5 +807,97 @@ extension AppDelegate {
             DispatchQueue.main.asyncAfter(deadline: .now() + steps[i].wait) { steps[i].run(); next(i + 1) }
         }
         next(0)
+    }
+}
+
+/// Mises à jour, sans réseau ni notification : les réponses de GitHub sont fabriquées, et l'app remplacée est une copie.
+extension AppDelegate {
+    static func answer(_ v: String, sum: String = String(repeating: "a", count: 64), size: Int = 1000, link: String? = nil, draft: Bool = false) -> Data {
+        let body = "**Nouveautés**\n- **Fenêtre** à part, avec `code`\n\n**Installer** (macOS 13)\n1. Quitter Braise\n2. Ouvrir Braise.\n\nÀ savoir.\n\n---\n\n**What's new**\n- **Separate** window, see [the site](https://github.com)\n\n**Install** (macOS 13)\n1. Quit Braise\n\nGood to know.\n"
+        return try! JSONSerialization.data(withJSONObject: ["tag_name": v, "draft": draft, "prerelease": false, "body": body, "assets": [
+            ["name": "Braise-\(v).dmg", "size": size, "digest": "sha256:" + sum, "browser_download_url": link ?? "https://github.com/\(Release.repo)/releases/download/\(v)/Braise-\(v).dmg"]]] as [String: Any])
+    }
+    func updateSteps(_ then: (Double, @escaping () -> Void) -> Void, _ check: @escaping (String, Bool) -> Void, _ shoot: @escaping (NSView, String) -> Void) {
+        let shelf = UserDefaults(suiteName: "local.braise.selftest.maj")!
+        shelf.removePersistentDomain(forName: "local.braise.selftest.maj")
+        var told: [String] = [], installs = 0, restarts = 0, reply: Data? = nil, result: UpdateError? = nil, busy = false
+        func make(_ version: String) -> Updater {
+            let u = Updater(store: shelf, version: version, target: URL(fileURLWithPath: "/nulle-part/Braise.app"))
+            u.fetch = { $0(reply) }
+            u.announce = { title, _ in told.append(title) }
+            u.perform = { _, done in installs += 1; done(result) }
+            u.relaunch = { restarts += 1 }
+            u.isBusy = { busy }
+            return u
+        }
+        then(0.2) {
+            check("versions comparées par nombres", Release.isNewer("1.10", than: "1.9") && Release.isNewer("1.7.1", than: "1.7") && !Release.isNewer("1.7.0", than: "1.7") && !Release.isNewer("1.6.9", than: "1.7") && !Release.isNewer("v2", than: "1") && !Release.isNewer("2..0", than: "1"))
+            check("réponse de GitHub : seule une vraie version est acceptée", Release(Self.answer("1.8")) != nil && Release(Self.answer("1.8", sum: "abc")) == nil && Release(Self.answer("1.8", draft: true)) == nil
+                  && Release(Self.answer("../1")) == nil && Release(Self.answer("1.8", size: 0)) == nil && Release(Self.answer("1.8", link: "https://example.com/Braise-1.8.dmg")) == nil && Release(Data("{}".utf8)) == nil)
+            let body = Release(Self.answer("1.8"))!.body, english = Release.notes(body)
+            Language.current = .fr
+            let french = Release.notes(body)
+            Language.current = .en
+            check("notes : dans la langue, sans la marche à suivre", english == "**What's new**\n- **Separate** window, see [the site](https://github.com)\n\nGood to know." && french == "**Nouveautés**\n- **Fenêtre** à part, avec `code`\n\nÀ savoir.")
+            check("notes : mises en forme", Release.styledNotes(english).string == "What's new\n•\tSeparate window, see the site\n\nGood to know.\n")
+            let u = make("1.7"), t0 = Date()
+            check("mode par défaut : prévenir", u.mode == .notify)
+            u.check(now: t0)
+            check("hors ligne : erreur, sans annonce, et nouvel essai permis", u.state == .failed(.network) && told.isEmpty && u.checkedAt == nil)
+            reply = Self.answer("1.7"); u.check(now: t0)
+            check("à jour", u.state == .current && u.release == nil && told.isEmpty)
+            reply = Self.answer("1.8"); u.checkIfDue(now: t0.addingTimeInterval(3600))
+            check("une seule recherche par jour", u.state == .current)
+            u.checkIfDue(now: t0.addingTimeInterval(Updater.day + 1))
+            check("nouvelle version annoncée, pas installée", u.state == .available && told == ["Braise 1.8 is available"] && installs == 0)
+            u.checkIfDue(now: t0.addingTimeInterval(3 * Updater.day))
+            check("annoncée une seule fois", told.count == 1)
+            u.mode = .manual; told = []
+            shelf.removeObject(forKey: "update.notified"); shelf.removeObject(forKey: "update.checked")
+            u.checkIfDue(); check("mode manuel : aucune recherche automatique", u.checkedAt == nil && told.isEmpty)
+            u.check(byHand: true); check("recherche manuelle : trouvée, sans annonce", u.state == .available && u.checkedAt != nil && told.isEmpty)
+            busy = true; u.mode = .install
+            check("automatique : attend que les fenêtres soient fermées", installs == 0 && u.state == .available)
+            busy = false; result = .corrupt; u.checkIfDue()
+            check("automatique : échec signalé une fois, rien relancé", installs == 1 && restarts == 0 && u.state == .failed(.corrupt) && told == ["Braise 1.8 is available"])
+            result = nil; u.install()
+            check("installée, puis relancée", installs == 2 && restarts == 1 && shelf.string(forKey: "update.done") == "1.8")
+            told = []; let next = make("1.8"); next.welcome(); next.welcome()
+            check("après la relance : annoncée une fois, notes gardées", told == ["Braise 1.8 is installed"] && next.notes == body)
+            shelf.removePersistentDomain(forName: "local.braise.selftest.maj")
+        }
+        then(0.2) {
+            // La vraie installation, sur une copie : une image disque faite de cette app.
+            let files = FileManager.default, dir = files.temporaryDirectory.appendingPathComponent("Braise-essai-" + UUID().uuidString), source = dir.appendingPathComponent("source"), target = dir.appendingPathComponent("Braise.app"), dmg = dir.appendingPathComponent("a.dmg")
+            defer { try? files.removeItem(at: dir) }
+            let mark = target.appendingPathComponent("Contents/ancienne")
+            func shell(_ tool: String, _ args: [String]) { let p = Process(); p.executableURL = URL(fileURLWithPath: tool); p.arguments = args; try! p.run(); p.waitUntilExit() }
+            try! files.createDirectory(at: source, withIntermediateDirectories: true)
+            try! files.copyItem(at: Bundle.main.bundleURL, to: source.appendingPathComponent("Braise.app"))
+            try! files.copyItem(at: Bundle.main.bundleURL, to: target)
+            files.createFile(atPath: mark.path, contents: Data())
+            shell("/usr/bin/hdiutil", ["create", "-quiet", "-srcfolder", source.path, "-format", "UDZO", dmg.path])
+            let data = try! Data(contentsOf: dmg), sum = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined(), mine = self.updater.version
+            func attempt(_ v: String, _ sum: String, _ size: Int) -> UpdateError? {
+                do { try Updater.install(dmg, Release(Self.answer(v, sum: sum, size: size))!, at: target); return nil } catch { return error as? UpdateError }
+            }
+            check("installation : empreinte ou taille fausse refusée", attempt(mine, String(repeating: "0", count: 64), data.count) == .corrupt && attempt(mine, sum, data.count + 1) == .corrupt && files.fileExists(atPath: mark.path))
+            check("installation : autre version refusée", attempt("99.0", sum, data.count) == .refused && files.fileExists(atPath: mark.path))
+            check("installation : app remplacée et valide", attempt(mine, sum, data.count) == nil && !files.fileExists(atPath: mark.path) && Updater.isGenuine(target, mine))
+            files.createFile(atPath: target.appendingPathComponent("Contents/Resources/intrus").path, contents: Data())
+            check("installation : app modifiée refusée", !Updater.isGenuine(target, mine))
+            check("mises à jour : dans le menu", self.buildMenu().items.map(\.title) == ["Settings…", "Updates…", "Quit Braise"])
+            self.updater.fetch = { $0(Self.answer("99.0")) }
+            self.openUpdates()
+        }
+        then(0.8) {
+            let w = self.updates!
+            check("fenêtre : version, notes et bouton", w.window.isVisible && w.headline.stringValue == "Braise 99.0 is available" && w.notes.string.hasPrefix("What's new") && w.action.title == "Install and Relaunch" && w.action.isEnabled && w.mode.titleOfSelectedItem == UpdateMode.notify.title)
+            check("fenêtre : textes entiers", ([w.action, w.web, w.mode] as [NSControl]).allSatisfy { $0.fittingSize.width <= $0.frame.width } && self.buildMenu().items[1].title == "Install Braise 99.0…")
+            shoot(w.window.contentView!, "mises-a-jour")
+            self.updater.announce = { _, _ in }
+            w.mode.selectItem(at: 0); w.mode.sendAction(w.mode.action, to: w.mode.target)
+            check("fenêtre : mode retenu", self.updater.mode == .manual)
+        }
     }
 }
