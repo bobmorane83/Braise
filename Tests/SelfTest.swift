@@ -630,7 +630,18 @@ extension AppDelegate {
             check("bulle : fermée en quittant la barre", self.bubble.rows.isEmpty)
             self.config.gap = 16; self.config.compact = false
         }
-        then(1.2) { point(self.items[.metric(.ram)]!.button!) }
+        then(1.2) {
+            self.render()
+            let n = self.redraws, before = self.items[.metric(.cpu)]!.button!.image
+            self.render()
+            check("dessin : rien de changé, même image", self.redraws == n && self.items[.metric(.cpu)]!.button!.image === before)
+            self.history[.cpu, default: []].append(self.history[.cpu]?.last ?? 0 > 0.5 ? 0.1 : 0.9)
+            self.render()
+            check("dessin : une info change, elle seule est redessinée", self.redraws == n + 1 && self.items[.metric(.cpu)]!.button!.image !== before)
+            check("ping : espacé si tout va bien, rapproché sinon", LinkProbe.pause([20, 30, 25]) == 15 && LinkProbe.pause([20, 30]) == 5 && LinkProbe.pause([20, 30, 25, nil]) == 5)
+            self.topsAt = -100
+            point(self.items[.metric(.ram)]!.button!)
+        }
         then(1) {
             check("bulle, icônes séparées : mêmes lignes", self.bubble.rows.count >= 2)
             self.settings!.toggleBubble(.cpu); self.settings!.toggleBubble(.band); self.settings!.toggleBubble(.gpu)

@@ -47,7 +47,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     let apps = AppSampler(), tipApps = AppSampler()
     lazy var bubble = Bubble()
     var hoverTimer: Timer?, over: (window: NSWindow, since: TimeInterval)?, lastPoint = NSPoint.zero
-    var tops: [Metric: [AppUsage]] = [:], accessPoint: (name: String, detail: String)?, topsAt: TimeInterval = 0, topsFor: [Metric] = []   // contenu de la bulle
+    var tops: [Metric: [AppUsage]] = [:], accessPoint: (name: String, detail: String)?, topsAt: TimeInterval = 0, topsFor: [Metric] = [], topsRound = 0   // contenu de la bulle
+    var tempAt: TimeInterval = -100   // dernier relevé de température
+    var drawn: [Slot: (key: String, image: NSImage)] = [:], groupKey = "", redraws = 0   // icônes déjà dessinées ; `redraws` est lu par l'autotest
     let sysQueue = DispatchQueue(label: "braise.system", qos: .utility)
     let appQueue = DispatchQueue(label: "braise.apps", qos: .utility)
     var timer: Timer?
@@ -198,12 +200,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     func tick() {
         // Fenêtres fermées, on ne relève que le nécessaire (les capteurs coûtent plus cher).
         var wanted = Set(AutoPicker.watched).union(config.bar.compactMap(\.metric)).union(config.alerts.filter(config.alertInPanel)).union(config.awaited)
+        let now = ProcessInfo.processInfo.systemUptime
         if popover.isShown || settingsOpen { wanted = Set(Metric.allCases) }   // y compris celles qui ne répondaient pas encore
+        // Interroger tous les capteurs de température est long : hors de la barre, un relevé toutes les 10 secondes suffit.
+        else if !config.bar.contains(.metric(.temp)), now - tempAt < 9.5 { wanted.remove(.temp) }
+        if wanted.contains(.temp) { tempAt = now }
         sysQueue.async {
             let r = self.system.sample(wanted)
             DispatchQueue.main.async { self.receive(r) }
         }
-        refreshTops()
+        if over != nil { refreshTops() }
         if popover.isShown { refreshApps() }
         if popover.isShown, shown == .wifi { networks.scan(); showNetworks() }
     }
@@ -320,7 +326,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
     }
 
-    /// Appli la plus gourmande de chaque catégorie de la barre, pour la bulle. Toutes les 5 secondes : lu au survol seulement.
+    /// Appli la plus gourmande de chaque catégorie de la barre, pour la bulle. Relevée au survol seulement, puis toutes les 5 secondes tant qu'il dure.
     func refreshTops(now force: Bool = false) {
         let now = ProcessInfo.processInfo.systemUptime
         let wanted = config.bubbleMetrics   // une catégorie qu'on vient de cocher n'attend pas
@@ -336,8 +342,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 default: out[m] = self.tipApps.top(m, count: 1)
                 }
             }
-            DispatchQueue.main.async { (self.tops, self.accessPoint) = (out, here) }
+            DispatchQueue.main.async { (self.tops, self.accessPoint) = (out, here); self.topsRound += 1 }
         }
+    }
+    /// Début du survol : un débit se calcule entre deux relevés, on en fait donc deux rapprochés avant d'ouvrir la bulle.
+    func prepareTops() {
+        guard ProcessInfo.processInfo.systemUptime - topsAt > 6 else { return }
+        topsRound = 0
+        appQueue.async { self.tipApps.reset() }
+        refreshTops(now: true)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in self?.refreshTops(now: true) }
     }
     func bubbleRows() -> [Bubble.Row] {
         config.bubbleMetrics.compactMap { m in
@@ -379,8 +393,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             return bubble.hide()
         }
         let now = ProcessInfo.processInfo.systemUptime
-        if over?.window !== hit.window { over = (hit.window, now) }
-        if now - over!.since >= 0.4 || !bubble.rows.isEmpty { showBubble(hit) }
+        if over?.window !== hit.window { over = (hit.window, now); prepareTops() }
+        if topsRound >= 2, now - over!.since >= 0.4 || !bubble.rows.isEmpty { showBubble(hit) }
     }
     func showBubble(_ hit: (window: NSWindow, screen: NSRect)) {
         bubble.show(bubbleRows(), config.bubble, x: pointer().x, bottom: hit.window.frame.minY, on: hit.screen)
@@ -413,6 +427,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     /// Cette info est éteinte en ce moment.
     func isDim(_ m: Metric) -> Bool { dimmed.contains(m) }
 
+    /// Tout ce dont dépend le dessin d'une info, arrondi à ce qui se voit : même clé, même image.
+    func drawKey(_ s: Slot, _ m: Metric, _ look: String) -> String {
+        let parts = config.parts(s), columns = config.columns(s), density = config.density(s)
+        let count = parts.contains(.columns) ? density.count(in: CGFloat(columns * 5 - 2)) : 1   // sans graphe, seul le dernier niveau compte
+        func step(_ v: Double) -> String { v < 0.03 ? "-" : "\(Int((v * 100).rounded()))" }   // sous 3 %, une colonne est au repos
+        let past = history[m] ?? [], flow = m == .band ? split.suffix(count).map { step($0.down) + "/" + step($0.up) } : []
+        let charging = readings[m]?.charging ?? false, link = config.link == .off ? -1 : (readings[m]?.link?.quality ?? .unknown).rawValue
+        return [m.rawValue, readings[m].map { $0.display(m) } ?? "–", past.suffix(count).map(step).joined(separator: ","), flow.joined(separator: ","),
+                "\(past.last.flatMap(SystemSampler.arcs) ?? -1) \(past.isEmpty) \(parts.rawValue) \(columns) \(density.rawValue) \(link) \(charging) \(config.compact) \(isDim(m))",
+                config.icon(s, m) ?? "", config.palette ?? "", config.background ?? "", "\(Language.current)", look].joined(separator: "|")
+    }
+
     func render(barOnly: Bool = false) {
         assign()
         blink()
@@ -435,19 +461,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         for s in shownBar {
             let m = s.metric ?? auto.current
             let value = readings[m].map { $0.display(m) } ?? "–"
-            let img = Ember.pill(picture(s), shared ? nil : backdrop)
+            // Redonner une image à macOS lui fait redessiner la barre : on garde la même tant que rien ne change.
+            let button = items[s]?.button, key = drawKey(s, m, "\(shared) \((button ?? group?.button)?.effectiveAppearance.name.rawValue ?? "")")
+            let img = drawn[s].flatMap { $0.key == key ? $0.image : nil } ?? Ember.pill(picture(s), shared ? nil : backdrop)
+            drawn[s] = (key, img)
             images.append(img)
             tips.append(m.title + tr(" : ", ": ") + value.replacingOccurrences(of: "\n", with: "  ") + (readings[m]?.link.map { tr(" · liaison ", " · link ") + $0.quality.title.lowercased() } ?? "") + (readings[m]?.charging == true ? tr(" · en charge", " · charging") : ""))
             // macOS centre l'image : la place en plus se répartit de chaque côté.
-            items[s]?.length = config.spacing > Config.systemGap ? img.size.width + CGFloat(config.spacing) : NSStatusItem.variableLength
-            items[s]?.button?.image = img
-            items[s]?.button?.setAccessibilityLabel("Braise, \(m.title) \(value)")
+            let length = config.spacing > Config.systemGap ? img.size.width + CGFloat(config.spacing) : NSStatusItem.variableLength
+            if let i = items[s], i.length != length { i.length = length }
+            if let button, button.image !== img {
+                redraws += 1
+                button.image = img
+                button.setAccessibilityLabel("Braise, \(m.title) \(value)")
+            }
         }
-        if let b = group?.button {
+        // Icône commune : à refaire si une info, leur ordre ou leur écart a changé.
+        let whole = shownBar.map { "\($0.key)=\(drawn[$0]?.key ?? "")" }.joined(separator: "\n") + "\n\(config.spacing) \(shared) \(config.dividers)"
+        if let b = group?.button, b.image == nil || whole != groupKey {
+            groupKey = whole
+            redraws += 1
             let row = Ember.row(images, gap: CGFloat(config.spacing), dividers: shared && config.dividers)
-            let whole = shared ? Ember.pill(row.image, backdrop) : row.image, edge = (whole.size.width - row.image.size.width) / 2
+            let full = shared ? Ember.pill(row.image, backdrop) : row.image, edge = (full.size.width - row.image.size.width) / 2
             segments = zip(config.bar, row.frames).map { ($0, $1.offsetBy(dx: edge, dy: 0)) }
-            b.image = whole
+            b.image = full
             b.setAccessibilityLabel("Braise, " + tips.joined(separator: ", "))
         }
         if popover.isShown { panel.alert(Dictionary(uniqueKeysWithValues: alerting.filter(config.alertInPanel).map { ($0, !isDim($0)) })) }

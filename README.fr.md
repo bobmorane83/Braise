@@ -48,7 +48,7 @@ Moniteur d'activité pour la barre des menus du Mac : CPU, GPU, mémoire, donné
 
 macOS 13 ou plus récent, sur Mac Apple Silicon (M1 ou plus récent).
 
-1. Télécharger `Braise-1.7.dmg` depuis la page [Releases](https://github.com/bobmorane83/Braise/releases), l'ouvrir et glisser Braise dans Applications.
+1. Télécharger `Braise-1.7.1.dmg` depuis la page [Releases](https://github.com/bobmorane83/Braise/releases), l'ouvrir et glisser Braise dans Applications.
 2. Ouvrir Braise. L'app n'est pas notariée par Apple : macOS la bloque la première fois.
    Aller alors dans Réglages Système → Confidentialité et sécurité, puis cliquer sur « Ouvrir quand même ».
 
@@ -58,7 +58,7 @@ Créer l'image disque : `./paquet.sh`. Compiler seulement : `./build.sh` (Comman
 Tester (Braise fermée, sinon la place manque dans la barre) : `./test.sh`
 
 Aucune mesure ne quitte le Mac. Seule l'option « Qualité de liaison : Internet », désactivée par défaut, envoie un ping
-à 1.1.1.1 (Cloudflare) toutes les 5 secondes. Limites : le détail CPU et mémoire ne couvre que les processus
+à 1.1.1.1 (Cloudflare) toutes les 15 secondes, ou 5 en cas de doute. Limites : le détail CPU et mémoire ne couvre que les processus
 de votre session (macOS réserve les autres à l'administrateur) ; signature locale, non notarisée.
 
 ## Licence

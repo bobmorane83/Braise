@@ -30,7 +30,7 @@ enum Quality: Int {
 
 struct Link { var quality: Quality; var details: [Detail] }
 
-/// Qualité de la liaison. Le mode Wi-Fi ne lit que la radio ; le mode Internet envoie un ping à 1.1.1.1 toutes les 5 s.
+/// Qualité de la liaison. Le mode Wi-Fi ne lit que la radio ; le mode Internet envoie un ping à 1.1.1.1 toutes les 15 s, ou 5 s en cas de doute.
 final class LinkProbe {
     static let host = "1.1.1.1"
     private let queue = DispatchQueue(label: "braise.ping", qos: .utility)
@@ -71,10 +71,15 @@ final class LinkProbe {
         return Link(quality: .good, details: [(tr("Liaison", "Link"), Quality.good.title), (tr("Réseau", "Network"), tr("Filaire (\(primary))", "Wired (\(primary))"))])
     }
 
+    /// Secondes entre deux essais : espacés quand tout va bien, rapprochés au départ et dès qu'une réponse manque.
+    static func pause(_ replies: [Double?]) -> TimeInterval {
+        let last = replies.suffix(3)
+        return last.count == 3 && last.allSatisfy { $0 != nil } ? 15 : 5
+    }
     private func pingIfDue() {
         let now = ProcessInfo.processInfo.systemUptime
         let go = lock.withLock { () -> Bool in
-            guard !busy, now - lastPing >= 5 else { return false }
+            guard !busy, now - lastPing >= Self.pause(replies) else { return false }
             busy = true; lastPing = now
             return true
         }

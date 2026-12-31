@@ -364,7 +364,7 @@ final class SettingsController: NSObject, NSWindowDelegate {
                 put(text(tr("Qualité de liaison", "Link quality"), 13), in: card, 40, top + 5, 182, 18)
                 for m in LinkMode.allCases { link.addItem(withTitle: m.title) }
                 link.target = self; link.action = #selector(linkChanged)
-                link.toolTip = tr("Point de couleur devant les débits. « Internet » envoie un ping à \(LinkProbe.host) toutes les 5 secondes.", "Colored dot next to the speeds. “Internet” pings \(LinkProbe.host) every 5 seconds.")
+                link.toolTip = tr("Point de couleur devant les débits. « Internet » envoie un ping à \(LinkProbe.host) toutes les 15 secondes, ou 5 en cas de doute.", "Colored dot next to the speeds. “Internet” pings \(LinkProbe.host) every 15 seconds, or 5 when in doubt.")
                 link.setAccessibilityLabel(tr("Qualité de liaison", "Link quality"))
                 put(link, in: card, sheetW - 198, top, 180, 26)
                 top += 28
