@@ -9,6 +9,7 @@ final class AppTraffic {
     private var since: Date
     private var seen: [String: (volume: [UInt64], round: Int)] = [:], owners: [String: String] = [:]   // clé : « nom.pid »
     private var burst: [String: Double] = [:], bursts: [(volumes: [String: Double], seconds: Double)] = [], burstAt: TimeInterval = 0   // débits récents
+    private var shared: [UInt64]?   // plus haut compteur vu chez launchd et bootpd
     private var round = 0, rest: [UInt8] = [], savedAt: TimeInterval = 0
     private var pid: pid_t = 0, reader: DispatchSourceRead?, watcher: DispatchSourceProcess?, stopped = false
 
@@ -38,7 +39,7 @@ final class AppTraffic {
         argv.forEach { free($0) }
         posix_spawnattr_destroy(&how)
         guard failed == 0 else { close(master); close(slave); return retry() }
-        (seen, round, rest, pid, bursts) = ([:], 0, [], child, [])
+        (seen, shared, round, rest, pid, bursts) = ([:], nil, 0, [], child, [])
         let source = DispatchSource.makeReadSource(fileDescriptor: master, queue: queue)
         source.setEventHandler { [weak self] in
             var buf = [UInt8](repeating: 0, count: 65536)
@@ -93,9 +94,20 @@ final class AppTraffic {
         guard let i = UInt64(f[f.count - 3]), let o = UInt64(f[f.count - 2]) else { return }
         let who = f[..<(f.count - 3)].joined(separator: ","), old = seen[who]?.volume
         seen[who] = ([i, o], round)
-        // Le premier relevé contient le passé des connexions déjà ouvertes : il sert de point de départ.
-        guard round > 1 else { return }
-        let d = i >= old?[0] ?? 0 ? i - (old?[0] ?? 0) : i, u = o >= old?[1] ?? 0 ? o - (old?[1] ?? 0) : o
+        let d: UInt64, u: UInt64
+        if ["launchd", "bootpd"].contains(who[..<(who.lastIndex(of: ".") ?? who.endIndex)]) {
+            // launchd prête son port à bootpd, qui s'arrête et renaît : chacun reprend le compteur du précédent.
+            // Seul ce qui dépasse le plus haut déjà vu est nouveau.
+            guard i > 0 || o > 0 else { return }
+            let high = shared ?? [i, o]
+            (d, u) = (i - min(i, high[0]), o - min(o, high[1]))
+            shared = [max(i, high[0]), max(o, high[1])]
+        } else {
+            // Le premier relevé contient le passé des connexions déjà ouvertes : il sert de point de départ.
+            guard round > 1 else { return }
+            d = i >= old?[0] ?? 0 ? i - (old?[0] ?? 0) : i
+            u = o >= old?[1] ?? 0 ? o - (old?[1] ?? 0) : o
+        }
         guard d + u > 0 else { return }
         let path = owner(who), t = totals[path] ?? [0, 0]
         totals[path] = [t[0] &+ d, t[1] &+ u]

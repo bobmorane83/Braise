@@ -569,6 +569,13 @@ extension AppDelegate {
             let before = t.testForget()
             t.test(head + "launchd.1,1000,190,\n" + head + "launchd.1,1000,190,\n" + head)
             check("applis : processus terminés oubliés (\(before) → \(t.testForget()))", before > 1 && t.testForget() == 1)
+            // bootpd renaît avec le compteur du précédent, puis launchd le reprend : seuls les ajouts comptent.
+            let h = AppTraffic(store: UserDefaults(suiteName: "local.braise.selftest.traffic")!)
+            h.reset()
+            h.test(head + "bootpd.999996,12000,0,\n" + head + "bootpd.999996,12100,0,\n" + head + "bootpd.999995,12150,0,\n")
+            h.test(head + "launchd.1,0,0,\n" + head + "launchd.1,12180,0,\n")
+            let inherited = h.top().apps.reduce(0) { $0 + $1.split!.down }
+            check("applis : compteur hérité compté une fois (\(Int(inherited)))", inherited == 180)
             UserDefaults.standard.removePersistentDomain(forName: "local.braise.selftest.traffic")
             // Un capteur muet au lancement : ses réglages survivent à un changement, puis il revient.
             let name = "local.braise.selftest.config", shelf = UserDefaults(suiteName: name)!
