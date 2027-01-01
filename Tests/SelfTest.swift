@@ -512,8 +512,8 @@ extension AppDelegate {
         then(1) {
             self.settings!.toggleSeparate()
             for s in chosen { UserDefaults.standard.removeObject(forKey: self.placeKey(s)) }
-            for k in self.store.dictionaryRepresentation().keys where ["bar", "mode", "panel", "columns", "interval", "background", "gap", "gap.compact", "gap.separate", "separate", "density", "palette", "link", "compact", "dividers", "bubble", "bubble.metrics", "alerts"].contains(k)
-                || k.hasPrefix("alert.") || k.hasPrefix("columns.") || k.hasPrefix("density.") || k.hasPrefix("parts.") || k.hasPrefix("icon.") || k.hasPrefix("place.") { self.store.removeObject(forKey: k) }
+            for k in self.store.dictionaryRepresentation().keys where ["bar", "mode", "panel", "columns", "interval", "background", "gap", "gap.compact", "gap.separate", "separate", "density", "palette", "link", "look", "compact", "dividers", "perScreen", "mainOnly", "screen", "screens", "bubble", "bubble.metrics", "bubble.order", "alerts"].contains(k)
+                || k.hasPrefix("bubble.apps.") || k.hasPrefix("alert.") || k.hasPrefix("columns.") || k.hasPrefix("density.") || k.hasPrefix("parts.") || k.hasPrefix("icon.") || k.hasPrefix("place.") { self.store.removeObject(forKey: k) }
             self.apply()
             check("réglages d'une première installation", Set(self.items.keys) == [.auto] && self.config.background == nil)
             self.settings!.window.close()
@@ -661,12 +661,37 @@ extension AppDelegate {
         then(1) {
             check("bulle, icônes séparées : mêmes lignes", self.bubble.rows.count >= 2)
             self.settings!.toggleBubble(.cpu); self.settings!.toggleBubble(.band); self.settings!.toggleBubble(.gpu)
-            check("colonne Bulle", self.config.bubbleMetrics == [.ram, .gpu, .wifi].filter { self.config.available.contains($0) } && self.settings!.toggleBubble(.disk) == false)
+            check("colonne Bulle", self.config.bubbleMetrics == [.ram, .gpu, .wifi].filter { self.config.available.contains($0) })
         }
         then(0.5) {
             check("bulle : catégories décochées retirées", self.bubble.rows.first?.title == "Memory" && !self.bubble.rows.contains { ["CPU", "Bandwidth"].contains($0.title) })
-            for m in self.config.bubbleMetrics { self.settings!.toggleBubble(m) }
+            for m in Metric.allCases where self.config.available.contains(m) && !self.config.bubbleMetrics.contains(m) { self.settings!.toggleBubble(m) }
+            self.refreshTops(now: true)
         }
+        then(2.5) {
+            let plain = self.config.available.filter { !$0.hasApps && $0 != .wifi }, rows = self.bubble.rows
+            check("bulle : toutes les infos peuvent y être (\(rows.count) lignes)", self.config.bubbleMetrics.count == self.config.available.count
+                  && plain.allSatisfy { m in rows.contains { $0.title == m.title && !$0.name.isEmpty && !$0.value.isEmpty } } && self.bubble.frame.minY > 0)
+            shoot(self.bubble.view, "bulle-complete")
+            let bar = self.items.values.first!.button!.effectiveAppearance.name   // la barre des menus ne doit pas changer
+            for l in [Look.dark, .light, .system] {
+                self.settings!.chooseLook(l)
+                if l != .system {   // clair ou sombre, le texte doit ressortir quel que soit le thème de macOS
+                    self.bubble.view.appearance = l.appearance
+                    let v = self.bubble.view.subviews[0], rep = v.bitmapImageRepForCachingDisplay(in: v.bounds)!
+                    v.cacheDisplay(in: v.bounds, to: rep)
+                    var inks: [CGFloat] = []
+                    for y in 0..<rep.pixelsHigh { for x in stride(from: rep.pixelsWide * 9 / 10, to: rep.pixelsWide, by: 1) { if let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB), c.alphaComponent > 0.6 { inks.append(c.brightnessComponent) } } }
+                    let mean = inks.reduce(0, +) / CGFloat(max(1, inks.count))
+                    check("bulle \(l.title) : texte lisible", !inks.isEmpty && (l == .dark ? mean > 0.6 : mean < 0.4))
+                    self.bubble.view.appearance = nil
+                }
+                let all = [self.popover.appearance, self.bubble.appearance, self.settings!.window.appearance, self.buildMenu().appearance]
+                check("thème de l'interface : \(l.title)", self.config.look == l && all.allSatisfy { $0?.name == l.appearance?.name } && self.items.values.first!.button!.effectiveAppearance.name == bar)
+            }
+        }
+        bubbleSteps(then, check, shoot)
+        then(0.2) { for m in self.config.bubbleMetrics { self.settings!.toggleBubble(m) } }
         then(0.5) { check("bulle : rien de coché, pas de bulle", self.bubble.rows.isEmpty && self.config.bubbleMetrics.isEmpty); self.settings!.chooseBubble(.off) }
         then(0.2) { check("bulle : arrêtée avec « Aucune »", self.hoverTimer == nil) }
         // Alerte : la mémoire, jamais à 1 % ni à 100 %, passe d'un côté ou de l'autre du seuil.
@@ -677,7 +702,7 @@ extension AppDelegate {
             width = ram().size.width
             check("alerte : réglable pour toutes les infos", Metric.allCases.allSatisfy { self.settings!.alertText($0) != nil })
             for (m, typed, shown, under, over) in [(Metric.net, "500 KB/s", "0.5 MB/s", 0.4e6, 0.6e6), (.band, "2.5", "2.5 MB/s", 2.4e6, 2.6e6), (.io, "1 GB/s", "1000 MB/s", 900e6, 1100e6), (.temp, "70", "70 °C", 69, 71),
-                                                   (.fan, "3000 rpm", "3000 rpm", 2999, 3001), (.power, "7,5", "7.5 W", 7.4, 7.6), (.cpu, "50", "50%", 0.49, 0.51), (.gpu, "50", "50%", 0.49, 0.51), (.disk, "1 TB", "1000 GB", 990e9, 1010e9),
+                                                   (.backup, "3", "3 d", 2.9 * 86_400, 3.1 * 86_400), (.fan, "3000 rpm", "3000 rpm", 2999, 3001), (.power, "7,5", "7.5 W", 7.4, 7.6), (.cpu, "50", "50%", 0.49, 0.51), (.gpu, "50", "50%", 0.49, 0.51), (.disk, "1 TB", "1000 GB", 990e9, 1010e9),
                                                    (.wifi, "-60", "-60 dBm", -61, -59), (.battery, "50", "50%", 0.49, 0.51)] {
                 self.config.alerts = [m]
                 self.settings!.setAlert(m, above: true, typed)
@@ -809,6 +834,8 @@ extension AppDelegate {
             self.config.alerts = []
         }
         updateSteps(then, check, shoot)
+        backupSteps(then, check, shoot)
+        screenSteps(then, check, shoot)
         then(0.5) {
             self.config.language = .fr
             check("mises à jour : fenêtre refaite en français", self.updates?.window.isVisible == true && self.updates?.action.title == "Installer et relancer")
@@ -913,6 +940,248 @@ extension AppDelegate {
             self.updater.announce = { _, _ in }
             w.mode.selectItem(at: 0); w.mode.sendAction(w.mode.action, to: w.mode.target)
             check("fenêtre : mode retenu", self.updater.mode == .manual)
+        }
+    }
+}
+
+/// Time Machine : états fabriqués, car une vraie sauvegarde demanderait un disque branché.
+enum BackupTest {
+    static func disk(_ i: Int, _ now: Date, days: [Double], mounted: Bool = false, result: Int = 0) -> (info: [String: Any], prefs: [String: Any]) {
+        var info: [String: Any] = ["ID": "D\(i)", "Name": "Disk \(i)", "Kind": i == 3 ? "Network" : "Local"]
+        if mounted { info["MountPoint"] = "/Volumes/Disk \(i)" }
+        return (info, ["DestinationID": "D\(i)", "BytesAvailable": 4e11, "BytesUsed": 6e11, "RESULT": result, "LastKnownEncryptionState": i == 2 ? "Encrypted" : "NotEncrypted",
+                       "SnapshotDates": days.map { now.addingTimeInterval(-$0 * 86_400) }])
+    }
+    static func backup(_ disks: [(info: [String: Any], prefs: [String: Any])], _ status: [String: Any] = ["Running": false, "Percent": -1.0], auto: Bool = true) -> Backup {
+        Backup(prefs: ["AutoBackup": auto, "AutoBackupInterval": 3600, "Destinations": disks.map(\.prefs)], info: ["Destinations": disks.map(\.info)], status: status)
+    }
+    static let copying: [String: Any] = ["Running": true, "BackupPhase": "Copying", "DestinationID": "D2", "Progress": ["Percent": 0.45, "TimeRemaining": 720.0, "bytes": 12e9, "totalBytes": 45e9] as [String: Any]]
+    static func three(_ now: Date) -> [(info: [String: Any], prefs: [String: Any])] {
+        [disk(1, now, days: [40, 12, 90]), disk(2, now, days: [0.1, 30], mounted: true), disk(3, now, days: [])]
+    }
+    static func logic(_ config: Config, _ check: (String, Bool) -> Void) {
+        let now = Date(), three = three(now)
+        let idle = backup(three), r = idle.reading(now: now)
+        check("Time Machine : disques triés, le plus à jour d'abord", idle.disks.map(\.name) == ["Disk 2", "Disk 1", "Disk 3"] && idle.disks[1].dates == idle.disks[1].dates.sorted() && idle.latest?.name == "Disk 2")
+        check("Time Machine : au repos, âge de la dernière sauvegarde", r.display(.backup) == "2 h" && !idle.isRunning && r.details.map(\.name) == ["Status", "Latest backup", "Automatic"] && r.details[1].value.hasSuffix("Disk 2") && r.details[2].value == "Every hour")
+        check("Time Machine : état de chaque disque", idle.disks[0].summary.hasPrefix("Connected · 400 GB free of 1.0 TB · 2 backups since ") && idle.disks[0].summary.hasSuffix("encrypted") && idle.disks[1].summary.hasPrefix("Not plugged in") && idle.disks[2].summary == "Network, not connected · 400 GB free of 1.0 TB")
+        let run = backup(three, copying), t = run.reading(now: now)
+        check("Time Machine : sauvegarde en cours", t.display(.backup) == "45%" && t.details.map(\.value).prefix(4) == ["Backing up · 45.0%", "Disk 2", "12 GB", "12 min"])
+        // Relevé pendant une vraie sauvegarde : macOS affichait alors 26,6 %.
+        let real = backup(three, ["Running": true, "BackupPhase": "Copying", "FractionOfProgressBar": 0.9, "Progress": ["Percent": 0.1844, "bytes": 5.27e9, "totalBytes": 816e9] as [String: Any]]).reading(now: now)
+        let search = backup(three, ["Running": true, "BackupPhase": "FindingChanges", "FractionOfProgressBar": 0.1, "FractionDone": 0.5])
+        check("Time Machine : même avancement que macOS", real.details[0].value == "Backing up · 26.6%" && real.display(.backup) == "27%" && real.details.contains { $0 == ("Copied", "5.3 GB") } && abs(search.progress! - 0.05) < 1e-9)
+        let start = backup(three, ["Running": true, "BackupPhase": "FindingChanges", "Percent": "-1"])
+        check("Time Machine : avancement encore inconnu", start.progress == nil && start.reading(now: now).display(.backup) == "…" && start.step == "Looking for changes")
+        let none = backup([]).reading(now: now), never = backup([three[2]]).reading(now: now), off = backup([three[0]], auto: false).reading(now: now)
+        check("Time Machine : aucun disque, jamais sauvegardé, automatique coupé", none.display(.backup) == "–" && none.details.count == 1 && never.display(.backup) == "–" && never.level == 1 && off.details.last?.value == "Off")
+        check("Time Machine : échec signalé seulement disque branché", backup([disk(1, now, days: [1], mounted: true, result: 21)]).disks[0].summary.hasPrefix("Last attempt failed") && !backup([disk(1, now, days: [1], result: 18)]).disks[0].failed)
+        // « Sauvegarder maintenant » : du clic au début de la sauvegarde.
+        func asked(_ r: BackupRequest) -> Backup { var b = idle; b.request = r.state; return b }
+        var q = BackupRequest()
+        q.ask(idle, now: 100); q.follow(idle, now: 110)
+        check("Sauvegarder maintenant : démarrage annoncé", q.state == .starting && !asked(q).canStart && asked(q).reading(now: now).details[0].value == "Starting the backup")
+        var begun = q; begun.follow(run, now: 112)
+        var fast = q; fast.follow(backup([disk(2, now, days: [0], mounted: true)]), now: 112)
+        check("Sauvegarder maintenant : commencée, ou déjà finie", begun.state == nil && fast.state == nil && !run.canStart)
+        q.follow(idle, now: 131)
+        check("Sauvegarder maintenant : jamais commencée, c'est dit et on peut réessayer", q.state == .refused && asked(q).canStart && asked(q).step == "The backup did not start")
+        q.follow(idle, now: 192)
+        check("Sauvegarder maintenant : le message s'efface", q.state == nil)
+        check("Sauvegarder maintenant : il faut un disque joignable", idle.canStart && !backup([three[0]]).canStart && backup([three[2]]).canStart && !backup([]).canStart)
+        let ages: [Double] = [3540, 3600, 169_200, 172_800, 1_123_200]
+        check("Time Machine : âges", ages.map { Backup.age($0) } == ["59 min", "1 h", "47 h", "2 d", "13 d"])
+        config.alerts = [.backup]
+        config.setAlertAbove(true, .backup); config.setAlertLevel(10, .backup)
+        check("Time Machine : alerte sur l'ancienneté", !config.isAlert(.backup, r) && config.isAlert(.backup, off) && config.isAlert(.backup, never) && !config.isAlert(.backup, none))
+        config.alerts = []
+    }
+}
+
+extension AppDelegate {
+    func backupSteps(_ then: (Double, @escaping () -> Void) -> Void, _ check: @escaping (String, Bool) -> Void, _ shoot: @escaping (NSView, String) -> Void) {
+        let now = Date(), three = BackupTest.three(now), copying = BackupTest.copying
+        func show(_ b: Backup) {
+            self.timer?.invalidate()
+            self.readings[.backup] = b.reading(now: now)
+            self.history[.backup] = [self.readings[.backup]!.level]
+            self.render()
+        }
+        then(0.2) {
+            BackupTest.logic(self.config, check)
+            // Types du SMC propres aux Mac Intel.
+            let smc: [(String, [UInt8], Double?)] = [("sp78", [0x2A, 0x80, 0, 0], 42.5), ("sp78", [0xFF, 0x00, 0, 0], -1), ("sp96", [0x04, 0x20, 0, 0], 16.5), ("fpe2", [0x1F, 0x40, 0, 0], 2000),
+                                                     ("ui8 ", [2, 0, 0, 0], 2), ("ui16", [1, 0, 0, 0], 256), ("flt ", [0, 0, 0x28, 0x42], 42), ("ch8*", [1, 2, 3, 4], nil)]
+            check("capteurs : tous les formats, dont ceux des Mac Intel", smc.allSatisfy { Sensors.decode($0.0, $0.1) == $0.2 })
+            print("       processeur testé :", isTranslated ? "Intel (Rosetta)" : "natif")
+            self.config.panel = Metric.allCases
+            self.config.bar = [.metric(.cpu), .metric(.backup)]
+            self.items[.metric(.backup)]!.button!.performClick(nil)
+        }
+        then(0.6) {
+            check("Time Machine : dans la barre, avec son icône", self.config.icon(.metric(.backup), .backup) == Metric.backup.icons[0].symbol && !self.config.parts(.metric(.backup)).contains(.columns))
+            check("Time Machine : panneau ouvert, \(Int(self.panel.size.height)) points de haut", self.popover.isShown && self.shown == .backup && self.panel.size.height < 800)
+            show(BackupTest.backup(three)); shoot(self.panel.view, "time-machine")
+            let b = self.panel.backUp
+            check("Sauvegarder maintenant : bouton prêt, seul à côté de la roue dentée", !b.isHidden && b.isEnabled && b.title == tr("Sauvegarder maintenant", "Back Up Now") && self.panel.reset.isHidden)
+            // Un suivi à part, qui ne sait rien de ce Mac : aucune vraie sauvegarde n'est lancée.
+            let tm = TimeMachine(), click = self.panel.onBackup, answered = DispatchSemaphore(value: 0)
+            var launched = 0
+            tm.launch = { launched += 1; Thread.sleep(forTimeInterval: 0.3); return true }
+            self.panel.onBackup = { tm.start { answered.signal() } }
+            b.performClick(nil); b.performClick(nil)
+            check("Sauvegarder maintenant : deux clics, une seule demande", answered.wait(timeout: .now() + 5) == .success && answered.wait(timeout: .now() + 0.5) == .timedOut && launched == 1)
+            self.panel.onBackup = click
+            show(BackupTest.backup(three, copying)); shoot(self.panel.view, "time-machine-en-cours")
+            check("Sauvegarder maintenant : inactif pendant une sauvegarde", !b.isHidden && !b.isEnabled)
+            show(BackupTest.backup([three[0]]))
+            check("Sauvegarder maintenant : inactif sans disque branché", !b.isEnabled && b.toolTip != nil)
+            show(BackupTest.backup((1...6).map { BackupTest.disk($0, now, days: [Double($0)], mounted: $0 == 1) }, copying)); shoot(self.panel.view, "time-machine-six")
+            self.config.panel = [.cpu, .backup]
+            show(BackupTest.backup(three)); shoot(self.panel.view, "time-machine-etroit")
+            self.popover.close()
+        }
+        then(0.4) {
+            self.settings?.select(.metric(.backup))
+            if let w = self.settings?.window { shoot(w.contentView!, "fiche-backup") }
+        }
+    }
+}
+
+/// Page « Bulle » : ordre des infos et nombre d'applis.
+enum BubbleTest {
+    static func logic(_ check: (String, Bool) -> Void) {
+        let name = "local.braise.selftest.bubble", shelf = UserDefaults(suiteName: name)!
+        shelf.removePersistentDomain(forName: name)
+        defer { shelf.removePersistentDomain(forName: name) }
+        let c = Config(store: shelf, available: Set(Metric.allCases).subtracting([.fan]))
+        c.bar = [.metric(.wifi), .metric(.cpu)]
+        check("ordre de la bulle : celui de la barre au départ", !c.bubbleSorted && c.bubbleOrder.prefix(2) == [.wifi, .cpu] && c.bubbleOrder.count == Metric.allCases.count - 1 && c.bubbleMetrics == [.wifi, .cpu, .ram, .band])
+        c.bubbleOrder = [.ram] + c.bubbleOrder.filter { $0 != .ram }
+        c.bar = [.metric(.band)]
+        check("ordre de la bulle : choisi, il ne suit plus la barre", c.bubbleSorted && c.bubbleMetrics == [.ram, .wifi, .cpu, .band])
+        c.bubbleMetrics = c.bubbleMetrics.filter { $0 != .wifi }; c.bubbleMetrics += [.wifi]
+        check("ordre de la bulle : une info recochée reprend sa place", c.bubbleMetrics == [.ram, .wifi, .cpu, .band])
+        c.found([.fan])
+        check("ordre de la bulle : une info nouvelle s'ajoute à la fin", c.bubbleOrder.last == .fan && c.bubbleOrder.first == .ram)
+        c.followBar()
+        check("ordre de la bulle : retour à celui de la barre", !c.bubbleSorted && c.bubbleOrder.first == .band)
+        c.setBubbleCount(3, .cpu); c.setBubbleCount(99, .ram); c.setBubbleCount(4, .battery)
+        check("applis dans la bulle : une par défaut, cinq au plus, aucune pour la batterie", c.bubbleCount(.cpu) == 3 && c.bubbleCount(.ram) == 5 && c.bubbleCount(.gpu) == 1 && c.bubbleCount(.battery) == 1)
+        let rows = ["CPU", "", "", "RAM", "", "SSD"].map { Bubble.Row(title: $0, symbol: "", name: "x", path: nil, value: "1") }
+        check("bulle : écran trop bas, les applis en plus partent d'abord", Bubble.fit(rows, 9).count == 6 && Bubble.fit(rows, 4).map(\.title) == ["CPU", "", "RAM", "SSD"] && Bubble.fit(rows, 2).map(\.title) == ["CPU", "RAM"] && Bubble.fit(rows, 0).count == 1)
+    }
+    /// Glisse une ligne avec de vrais événements souris, sans la lâcher ; rend de quoi la lâcher.
+    static func drag(_ l: BubbleList, _ m: Metric, to i: Int) -> () -> Void {
+        func mouse(_ t: NSEvent.EventType, _ y: CGFloat) -> NSEvent {
+            NSEvent.mouseEvent(with: t, location: l.convert(NSPoint(x: 150, y: y), to: nil), modifierFlags: [], timestamp: 0, windowNumber: l.window!.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+        }
+        let to = (CGFloat(i) + 0.5) * BubbleList.row
+        l.mouseDown(with: mouse(.leftMouseDown, l.frame(of: m)!.midY))
+        l.mouseDragged(with: mouse(.leftMouseDragged, to + 6))
+        return { l.mouseUp(with: mouse(.leftMouseUp, to + 6)) }
+    }
+}
+extension AppDelegate {
+    func bubbleSteps(_ then: (Double, @escaping () -> Void) -> Void, _ check: @escaping (String, Bool) -> Void, _ shoot: @escaping (NSView, String) -> Void) {
+        then(0.3) {
+            BubbleTest.logic(check)
+            let s = self.settings!, l = s.bubbleList, first = l.order[0]
+            s.select(.bubble)
+            check("page Bulle : seule ouverte, toutes les infos", s.openSheets == 1 && s.page == .bubble && s.selection == nil && Set(l.order) == self.config.available)
+            let drop = BubbleTest.drag(l, .wifi, to: 0)
+            check("page Bulle : pendant le glisser, rien n'est encore changé", l.order.prefix(2) == [.wifi, first] && !self.config.bubbleSorted)
+            shoot(s.window.contentView!, "bulle-glisser")
+            drop()
+            check("page Bulle : glisser-déposer, Wi-Fi en premier", self.config.bubbleOrder.prefix(2) == [.wifi, first])
+            BubbleTest.drag(l, .wifi, to: 99)()
+            check("page Bulle : glissée au-delà du bas, elle finit dernière", self.config.bubbleOrder.last == .wifi)
+            BubbleTest.drag(l, .wifi, to: 0)()
+            s.chooseBubbleCount(.ram, 3)
+            check("page Bulle : trois applis pour la mémoire", self.config.bubbleCount(.ram) == 3 && l.count(.battery) == nil)
+        }
+        then(2.5) {
+            let rows = self.bubble.rows, i = rows.firstIndex { $0.title == Metric.ram.title }
+            check("bulle : ordre choisi, trois applis pour la mémoire", rows.first?.title == Metric.wifi.title && i.map { rows.count > $0 + 2 && rows[$0 + 1].title.isEmpty && rows[$0 + 2].title.isEmpty && rows[$0 + 1].path != nil } == true)
+            shoot(self.bubble.view, "bulle-applis")
+            shoot(self.settings!.window.contentView!, "page-bulle")
+            self.settings!.chooseBubbleCount(.ram, 1)
+            self.settings!.bubbleFollowsBar()
+            check("page Bulle : bouton « Suivre la barre »", !self.config.bubbleSorted)
+        }
+    }
+}
+
+/// Une configuration par écran : les écrans sont fabriqués, celui du Mac ne bouge pas.
+enum ScreenTest {
+    static let small = Display(id: "A", name: "Small"), big = Display(id: "B", name: "Big")
+    static func logic(_ check: (String, Bool) -> Void) {
+        let name = "local.braise.selftest.screens", shelf = UserDefaults(suiteName: name)!
+        shelf.removePersistentDomain(forName: name)
+        defer { shelf.removePersistentDomain(forName: name) }
+        let c = Config(store: shelf, available: Set(Metric.allCases))
+        var changes = 0
+        c.bar = [.metric(.cpu)]
+        c.onChange = { changes += 1 }
+        check("écrans : sans l'option, rien ne change", !c.move(to: big) && changes == 0 && c.bar == [.metric(.cpu)] && shelf.object(forKey: "screens") == nil)
+        c.setPerScreen(true, small)
+        c.compact = true; c.palette = "Océan"
+        changes = 0
+        check("écrans : un écran inconnu part des réglages en service", c.move(to: big) && changes == 1 && c.bar == [.metric(.cpu)] && c.compact)
+        c.bar = [.metric(.cpu), .metric(.ram), .metric(.disk)]; c.compact = false; c.gap = 30
+        c.setParts([.value], .metric(.cpu)); c.setIcon("brain", .metric(.ram)); c.alerts = [.cpu]
+        c.move(to: small)
+        check("écrans : chacun retrouve ses réglages", c.bar == [.metric(.cpu)] && c.compact && c.gap == Config.systemGap && c.parts(.metric(.cpu)) == .all && c.icon(.metric(.ram), .ram) == nil)
+        check("écrans : le reste est commun", c.palette == "Océan" && c.alerts == [.cpu])
+        changes = 0
+        check("écrans : même écran, rien à faire", !c.move(to: small) && changes == 0)
+        c.move(to: big)
+        check("écrans : retour au grand écran", c.bar.count == 3 && !c.compact && c.gap == 30 && c.parts(.metric(.cpu)) == .value && c.icon(.metric(.ram), .ram) == "brain")
+        let again = Config(store: UserDefaults(suiteName: name)!, available: Set(Metric.allCases))
+        again.move(to: small)
+        check("écrans : réglages retrouvés après un redémarrage sur un autre écran", again.bar == [.metric(.cpu)] && again.compact)
+        again.setPerScreen(false, small)
+        check("écrans : option retirée, la barre reste telle quelle", !again.move(to: big) && again.bar == [.metric(.cpu)])
+        again.setPerScreen(true, small); again.move(to: big)
+        check("écrans : option remise, les autres écrans n'ont rien perdu", again.bar.count == 3 && again.gap == 30)
+        again.setPerScreen(false, big); again.bar = [.metric(.gpu)]; again.setPerScreen(true, small)
+        check("écrans : option remise depuis un autre écran", again.bar == [.metric(.gpu)] && again.move(to: big) && again.bar.count == 3)
+    }
+}
+extension AppDelegate {
+    func screenSteps(_ then: (Double, @escaping () -> Void) -> Void, _ check: @escaping (String, Bool) -> Void, _ shoot: @escaping (NSView, String) -> Void) {
+        then(0.2) {
+            ScreenTest.logic(check)
+            self.display = { ScreenTest.small }
+            self.config.separate = false; self.config.compact = false; self.config.gap = Config.systemGap
+            self.config.bar = [.metric(.cpu)]
+            if self.config.perScreen { self.settings!.togglePerScreen() }
+            self.settings!.togglePerScreen()
+            check("écrans : option activée dans les réglages", self.config.perScreen && self.store.string(forKey: "screen") == "A")
+            self.display = { ScreenTest.big }
+            for _ in 0..<3 { self.screensChanged() }   // macOS envoie plusieurs avis
+        }
+        then(1.6) {
+            self.config.bar = [.metric(.cpu), .metric(.ram), .metric(.disk)]
+            check("écrans : grand écran, trois icônes", self.store.string(forKey: "screen") == "B" && self.items.count == 3)
+            if let w = self.settings?.window { shoot(w.contentView!, "ecrans") }
+            self.display = { ScreenTest.small }
+            self.screensChanged()
+        }
+        then(1.6) {
+            check("écrans : retour au petit, une seule icône", self.store.string(forKey: "screen") == "A" && self.items.count == 1 && self.config.bar == [.metric(.cpu)])
+            self.settings!.togglePerScreen()
+            check("écrans : option retirée", !self.config.perScreen)
+            self.display = { Display.main }
+            self.settings!.toggleMainOnly()
+        }
+        // Avec un seul écran branché, seules ses propres copies (ou aucune) sont vérifiées.
+        then(1) {
+            let copies = self.items.values.flatMap(Copies.all), main = Display.main?.id
+            print("       écrans : \(NSScreen.screens.count), copies de l'icône : \(copies.count)")
+            check("copies : cachées hors de l'écran principal", self.config.mainOnly && copies.allSatisfy { $0.view.isHidden == ($0.screen != main) } && (NSScreen.screens.count == 1 || !NSScreen.screensHaveSeparateSpaces || copies.contains { $0.view.isHidden }))
+            self.settings!.toggleMainOnly()
+            check("copies : toutes revenues sans l'option", !self.config.mainOnly && self.items.values.flatMap(Copies.all).allSatisfy { !$0.view.isHidden })
         }
     }
 }

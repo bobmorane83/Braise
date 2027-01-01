@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 
 /// Une icône de la barre des menus : une mesure précise, ou celle que choisit le mode automatique.
 enum Slot: Hashable {
@@ -22,6 +22,19 @@ struct Parts: OptionSet {
     static let tinted = Parts(rawValue: 16)
     var content: Parts { intersection(.all) }
     func isStacked(_ m: Metric) -> Bool { m.canStack && isSuperset(of: [.label, .value, .stacked]) }
+}
+
+/// Thème de l'interface ; `system` suit macOS.
+enum Look: String, CaseIterable {
+    case system, dark, light
+    var title: String {
+        switch self {
+        case .system: return tr("Automatique", "Automatic")
+        case .dark: return tr("Sombre", "Dark")
+        case .light: return tr("Clair", "Light")
+        }
+    }
+    var appearance: NSAppearance? { self == .system ? nil : NSAppearance(named: self == .dark ? .darkAqua : .aqua) }
 }
 
 /// Finesse des colonnes : à largeur égale, un graphe plus dense montre un historique plus long.
@@ -96,13 +109,14 @@ final class Config {
     }
     func parts(_ s: Slot) -> Parts {
         if s == .metric(.wifi), store.object(forKey: "parts.wifi") == nil { return .label }   // l'icône dit déjà tout
+        if s == .metric(.backup), store.object(forKey: "parts.backup") == nil { return [.label, .value] }   // trop lent pour un graphe
         let p = Parts(rawValue: store.integer(forKey: "parts." + s.key)).intersection([.all, .stacked, .tinted])
         return p.content.isEmpty ? p.union(.all) : p
     }
     func setParts(_ p: Parts, _ s: Slot) { set(p.rawValue, "parts." + s.key) }
     /// Symbole qui remplace le libellé de `s` quand il montre `m` ; nil = texte.
     func icon(_ s: Slot, _ m: Metric) -> String? {
-        guard let v = store.string(forKey: "icon." + s.key) else { return s == .metric(.wifi) ? "wifi" : nil }
+        guard let v = store.string(forKey: "icon." + s.key) else { return s == .metric(.wifi) ? "wifi" : s == .metric(.backup) ? m.icons[0].symbol : nil }
         return s == .auto ? (v.isEmpty ? nil : m.icons[0].symbol) : m.icons.first { $0.symbol == v }?.symbol
     }
     /// Vide = texte ; pour le mode Automatique, « auto » = l'icône de la mesure affichée.
@@ -125,6 +139,16 @@ final class Config {
     var language: Language {
         get { Language.saved(in: store) }
         set { set(newValue.rawValue, "language") }
+    }
+    /// Thème du panneau, de la bulle et des fenêtres. La barre des menus garde celui de macOS, sinon elle deviendrait illisible.
+    var look: Look {
+        get { store.string(forKey: "look").flatMap(Look.init) ?? .system }
+        set { set(newValue.rawValue, "look") }
+    }
+    /// Barre des menus sur plusieurs écrans : Braise reste vide ailleurs que sur le principal.
+    var mainOnly: Bool {
+        get { store.bool(forKey: "mainOnly") }
+        set { set(newValue, "mainOnly") }
     }
     var link: LinkMode {
         get { store.string(forKey: "link").flatMap(LinkMode.init) ?? .off }
@@ -163,13 +187,31 @@ final class Config {
         set { set(newValue.rawValue, "bubble") }
     }
     private static let bubbleDefault = ["cpu", "ram", "band", "wifi"]
-    /// Lignes de la bulle : d'abord dans l'ordre de la barre, puis les autres.
+    /// Nombre d'applis montrées dans la bulle, pour les infos qui en ont.
+    static let bubbleApps = 1...5
+    func bubbleCount(_ m: Metric) -> Int {
+        guard m.hasApps, let n = store.object(forKey: "bubble.apps." + m.rawValue) as? Int else { return 1 }
+        return min(Self.bubbleApps.upperBound, max(Self.bubbleApps.lowerBound, n))
+    }
+    func setBubbleCount(_ n: Int, _ m: Metric) { set(n, "bubble.apps." + m.rawValue) }
+    /// Ordre choisi pour toutes les infos, présentes ou non dans la bulle ; à défaut, celui de la barre, puis les autres.
+    var bubbleOrder: [Metric] {
+        get {
+            let first = bubbleSorted ? (store.stringArray(forKey: "bubble.order") ?? []).compactMap(Metric.init) : bar.compactMap(\.metric)
+            var out: [Metric] = []
+            for m in first + Metric.allCases where available.contains(m) && !out.contains(m) { out.append(m) }
+            return out
+        }
+        set { setList(newValue.map(\.rawValue), "bubble.order") }
+    }
+    /// Vrai si l'ordre a été choisi à la main ; il ne suit alors plus la barre.
+    var bubbleSorted: Bool { store.object(forKey: "bubble.order") != nil }
+    func followBar() { set(nil, "bubble.order") }
+    /// Lignes de la bulle, dans l'ordre.
     var bubbleMetrics: [Metric] {
         get {
             let keys = store.stringArray(forKey: "bubble.metrics") ?? Self.bubbleDefault
-            let on = Metric.allCases.filter { $0.hasBubble && available.contains($0) && keys.contains($0.rawValue) }
-            let first = bar.compactMap(\.metric).filter(on.contains)
-            return first + on.filter { !first.contains($0) }
+            return bubbleOrder.filter { keys.contains($0.rawValue) }
         }
         set { setList(newValue.map(\.rawValue), "bubble.metrics", default: Self.bubbleDefault) }
     }

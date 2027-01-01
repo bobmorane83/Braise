@@ -13,16 +13,17 @@ enum BubbleStyle: String, CaseIterable {
     }
 }
 
-/// Bulle au survol de la barre : l'appli la plus gourmande de chaque catégorie choisie, et le point d'accès Wi-Fi.
+/// Bulle au survol de la barre : les applis les plus gourmandes de chaque catégorie choisie, ou une précision pour celles qui ne dépendent pas des applis.
 /// Dessinée ici, car celles de macOS n'acceptent que du texte. Elle ne prend ni les clics ni le clavier.
 final class Bubble {
-    struct Row { let title: String, symbol: String, name: String, path: String?, value: String }   // path : appli ; nil pour un point d'accès
+    struct Row { let title: String, symbol: String, name: String, path: String?, value: String; var mark: String? }   // path : appli ; sinon `mark`, symbole facultatif à sa place. Titre vide : suite de la catégorie du dessus
 
     private final class Content: NSView {
         var rows: [Row] = [], style = BubbleStyle.both
         private var icons: [String: NSImage] = [:]
-        private static let soft = NSColor.labelColor.withAlphaComponent(0.72)   // plus lisible que la couleur secondaire sur ce fond
-        private static let line: CGFloat = 22, pad: CGFloat = 10, side: CGFloat = 16
+        private static var soft: NSColor { .labelColor.withAlphaComponent(0.72) }   // calculée à chaque dessin, pour suivre le thème ; plus lisible que la couleur secondaire sur ce fond
+        static let line: CGFloat = 22, pad: CGFloat = 10
+        private static let side: CGFloat = 16
 
         private func name(_ r: Row) -> NSAttributedString { styled(r.title, 11.5, .regular, Self.soft) }
         private func app(_ r: Row) -> NSAttributedString { styled(r.name, 12, .medium) }
@@ -30,10 +31,11 @@ final class Bubble {
         private func widest(_ f: (Row) -> NSAttributedString) -> CGFloat { ceil(rows.map { f($0).size().width }.max() ?? 0) }
         private var symbolW: CGFloat { style == .name ? 0 : 24 }
         private var nameW: CGFloat { style == .icon ? 0 : widest(name) + 12 }
+        private var iconW: CGFloat { rows.contains { $0.path != nil || $0.mark != nil } ? Self.side + 6 : 0 }   // sans aucune icône, pas de colonne vide
         private var appW: CGFloat { min(180, widest(app)) }   // un nom très long se tronque
 
         var fitting: NSSize {
-            NSSize(width: 2 * Self.pad + symbolW + nameW + Self.side + 6 + appW + 16 + widest(value), height: 2 * Self.pad - 4 + CGFloat(rows.count) * Self.line)
+            NSSize(width: 2 * Self.pad + symbolW + nameW + iconW + appW + 16 + widest(value), height: 2 * Self.pad - 4 + CGFloat(rows.count) * Self.line)
         }
         override func draw(_ dirtyRect: NSRect) {
             for (i, r) in rows.enumerated() {
@@ -57,8 +59,8 @@ final class Bubble {
                     let icon = icons[path] ?? NSWorkspace.shared.icon(forFile: path)
                     icons[path] = icon
                     icon.draw(in: NSRect(x: x, y: mid - Self.side / 2, width: Self.side, height: Self.side))
-                } else { symbol("wifi.router", x, Self.side) }
-                x += Self.side + 6
+                } else if let mark = r.mark { symbol(mark, x, Self.side) }
+                x += iconW
                 put(app(r), x, appW)
                 let v = value(r), w = ceil(v.size().width)
                 put(v, bounds.width - Self.pad - w, w)
@@ -93,12 +95,13 @@ final class Bubble {
         glass.addSubview(content)
         window.contentView = glass
     }
+    var appearance: NSAppearance? { get { window.appearance } set { window.appearance = newValue } }
 
     /// Sous le pointeur, juste sous la barre. `bottom` : bas de la barre des menus, en coordonnées d'écran.
     func show(_ rows: [Row], _ style: BubbleStyle, x: CGFloat, bottom: CGFloat, on screen: NSRect) {
         guard !rows.isEmpty else { return hide() }
         let open = window.isVisible
-        (content.rows, content.style) = (rows, style)
+        (content.rows, content.style) = (Self.fit(rows, Int((bottom - 11 - screen.minY - 2 * Content.pad + 4) / Content.line)), style)
         let size = content.fitting
         // Une fois ouverte, elle ne suit pas la souris.
         let left = min(max(open ? window.frame.minX : x - size.width / 2, screen.minX + 6), screen.maxX - size.width - 6)
@@ -107,6 +110,12 @@ final class Bubble {
         content.needsDisplay = true
         window.invalidateShadow()
         if !open { window.orderFrontRegardless() }
+    }
+    /// Écran trop bas pour tout montrer : les applis en plus partent d'abord, de bas en haut.
+    static func fit(_ rows: [Row], _ room: Int) -> [Row] {
+        var r = rows
+        while r.count > max(1, room) { r.remove(at: r.lastIndex { $0.title.isEmpty } ?? r.count - 1) }
+        return r
     }
     func hide() { if window.isVisible { window.orderOut(nil) } }
 }

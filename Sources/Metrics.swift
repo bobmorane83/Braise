@@ -3,7 +3,7 @@ import Foundation
 import IOKit
 
 enum Metric: String, CaseIterable {
-    case cpu, gpu, ram, net, band, wifi, disk, io, battery, temp, fan, power
+    case cpu, gpu, ram, net, band, wifi, disk, io, battery, temp, fan, power, backup
 
     var title: String {
         switch self {
@@ -19,6 +19,7 @@ enum Metric: String, CaseIterable {
         case .temp: return tr("Température", "Temperature")
         case .fan: return tr("Ventilateurs", "Fans")
         case .power: return tr("Consommation", "Power")
+        case .backup: return "Time Machine"
         }
     }
     var short: String {
@@ -35,6 +36,7 @@ enum Metric: String, CaseIterable {
         case .temp: return "TEMP"
         case .fan: return tr("VENT", "FAN")
         case .power: return "WATT"
+        case .backup: return "TM"
         }
     }
     /// Valeur la plus large possible : sert à réserver une place fixe dans la barre.
@@ -45,6 +47,7 @@ enum Metric: String, CaseIterable {
         case .temp: return "100 °C"
         case .fan: return tr("9999 tr/min", "9999 rpm")
         case .power: return tr("199,9 W", "199.9 W")
+        case .backup: return "59 min"
         default: return tr("100 %", "100%")
         }
     }
@@ -69,14 +72,26 @@ enum Metric: String, CaseIterable {
         case .temp: return [("thermometer", tr("Thermomètre", "Thermometer")), ("flame", tr("Flamme", "Flame")), ("sun.max", tr("Soleil", "Sun"))]
         case .fan: return [("fanblades", tr("Hélice", "Fan")), ("wind", tr("Vent", "Wind")), ("tornado", tr("Tornade", "Tornado"))]
         case .power: return [("bolt", tr("Éclair", "Bolt")), ("powerplug", tr("Prise", "Plug")), ("leaf", tr("Feuille", "Leaf"))]
+        case .backup: return [("clock.arrow.circlepath", tr("Horloge", "Clock")), ("externaldrive.badge.timemachine", tr("Disque", "Disk")), ("lifepreserver", tr("Bouée", "Life ring"))]
         }
     }
     /// macOS permet d'attribuer cette mesure à des applis.
     var hasApps: Bool { [.cpu, .gpu, .ram, .net, .band, .io].contains(self) }
     /// La bande passante occupe déjà deux lignes : pas de place pour un libellé au-dessus.
     var canStack: Bool { self != .band }
-    /// Mesures que la bulle sait détailler : une appli, ou le point d'accès pour le Wi-Fi.
-    var hasBubble: Bool { hasApps || self == .wifi }
+    /// Ce que la bulle précise à côté de la valeur.
+    var bubbleHint: String {
+        switch self {
+        case .wifi: return tr("point d'accès", "access point")
+        case .disk: return tr("espace libre", "free space")
+        case .battery: return tr("état et autonomie", "status and time left")
+        case .temp: return tr("pression thermique", "thermal pressure")
+        case .fan: return tr("part du maximum", "share of maximum")
+        case .power: return tr("source d'énergie", "power source")
+        case .backup: return tr("disque ou étape", "disk or step")
+        default: return tr("appli la plus gourmande", "top app")
+        }
+    }
     /// Unité du seuil de l'option Alerte.
     var alert: AlertScale {
         switch self {
@@ -87,6 +102,8 @@ enum Metric: String, CaseIterable {
         case .temp: return AlertScale(factor: 1, digits: 0, range: 0...150, step: 1, low: 20, high: 80, unit: "°C")
         case .fan: return AlertScale(factor: 1, digits: 0, range: 0...10_000, step: 100, low: 1000, high: 4000, unit: tr("tr/min", "rpm"))
         case .power: return AlertScale(factor: 1, digits: 1, range: 0...500, step: 1, low: 5, high: 20, unit: "W")
+        // Temps écoulé depuis la dernière sauvegarde.
+        case .backup: return AlertScale(factor: 1 / 86_400, digits: 1, range: 0...3650, step: 1, low: 1, high: 10, unit: tr("j", "d"))
         default: return AlertScale(factor: 100, digits: 0, range: 0...100, step: 1, low: 20, high: 80, unit: "%")
         }
     }
@@ -136,13 +153,33 @@ struct Reading {
     var text: String?
     /// Bande passante : niveaux descendant et montant, dessinés séparément.
     var split: (down: Double, up: Double)?
-    /// Mesure que l'option Alerte compare, si ce n'est pas `raw` : le plus rapide des deux sens (bande passante), l'espace libre (stockage), le signal en dBm (Wi-Fi).
+    /// Mesure que l'option Alerte compare, si ce n'est pas `raw` : le plus rapide des deux sens (bande passante), l'espace libre (stockage), le signal en dBm (Wi-Fi), l'âge de la dernière sauvegarde (Time Machine).
     var watched: Double?
     /// Batterie : en charge.
     var charging = false
     /// Bande passante : qualité de la liaison, si l'option est active.
     var link: Link?
+    /// Time Machine : sauvegarde en cours et disques.
+    var backup: Backup?
     func display(_ m: Metric) -> String { text ?? formatValue(m, raw) }
+    /// Ligne de la bulle pour une info sans appli : une précision, puis la valeur de la barre.
+    func tip(_ m: Metric) -> (name: String, value: String) {
+        let name: String
+        switch m {
+        case .disk: name = formatBytes(watched ?? 0) + tr(" libres", " free")
+        case .battery:   // « Sur batterie · 3 h 12 »
+            let left = details.first { [tr("Autonomie", "Time left"), tr("Pleine dans", "Full in")].contains($0.name) }
+            name = ([details.first?.value] + [left?.value]).compactMap { $0 }.joined(separator: " · ")
+        case .temp: name = details.last.map { tr("Pression ", "Pressure: ") + $0.value.lowercased() } ?? ""
+        case .fan: name = raw < 1 ? tr("À l'arrêt", "Stopped") : percent(level) + tr(" du maximum", " of maximum")
+        case .power: name = details.count > 1 ? tr("Sur secteur", "Plugged in") : tr("Mac entier", "Whole Mac")
+        case .backup:
+            guard let b = backup, !b.disks.isEmpty else { name = details.first?.value ?? ""; break }
+            name = b.isRunning || b.request != nil ? b.step : b.latest?.name ?? tr("Jamais sauvegardé", "Never backed up")
+        default: name = ""
+        }
+        return (name, display(m))
+    }
 }
 
 func decimal(_ v: Double, _ digits: Int = 1) -> String {
@@ -163,6 +200,7 @@ func formatValue(_ m: Metric, _ raw: Double) -> String {
     case .temp: return decimal(raw, 0) + " °C"
     case .fan: return decimal(raw, 0) + tr(" tr/min", " rpm")
     case .power: return decimal(raw) + " W"
+    case .backup: return Backup.age(raw)
     default: return percent(raw)
     }
 }
@@ -202,6 +240,7 @@ final class SystemSampler {
     private var space: (read: TimeInterval, total: Double, free: Double)?
     private let sensors = Sensors()
     private let probe = LinkProbe()
+    let timeMachine = TimeMachine()
     var linkMode = LinkMode.off   // à modifier depuis la file de mesure
     private let store: UserDefaults
     private var usage: Usage, savedAt: TimeInterval = 0
@@ -259,6 +298,7 @@ final class SystemSampler {
             case .temp: out[m] = sensors.temperature()
             case .fan: out[m] = sensors.fans()
             case .power: out[m] = sensors.power()
+            case .backup: out[m] = timeMachine.sample()
             }
         }
         return out

@@ -151,15 +151,21 @@ final class Preview: NSView {
     }
 }
 
+/// Ce que montre la partie droite de la fenêtre.
+enum SettingsPage: Equatable {
+    case item(Slot), bubble, general
+    var slot: Slot? { if case .item(let s) = self { return s } else { return nil } }
+}
+
 /// Une ligne de la liste : le nom de l'info et son dessin exact dans la barre, estompé si elle n'y est pas.
 final class ItemCell: NSButton {
-    let slot: Slot?
+    let page: SettingsPage
     var onPick: (() -> Void)?, onMove: ((Int) -> Void)?
     var isOn = false { didSet { state = isOn ? .on : .off; needsDisplay = true } }
     private var picture: NSImage?, shown = true
     private let name: String
-    init(_ slot: Slot?, _ name: String) {
-        (self.slot, self.name) = (slot, name)
+    init(_ page: SettingsPage, _ name: String) {
+        (self.page, self.name) = (page, name)
         super.init(frame: .zero)
         setButtonType(.radio)
         title = ""
@@ -219,17 +225,22 @@ final class SettingsController: NSObject, NSWindowDelegate {
         let inPanel: EmberCheck, labels: [NSTextField]
         func owns(_ c: NSControl) -> Bool { [side, level, step, pace, delay, delayStep].contains { $0 === c } }
     }
-    private struct Row { let slot: Slot; let sheet: NSView; let live: LiveCell; let value: NSTextField; let bar: EmberCheck; let panel: EmberCheck?; let inBubble: EmberCheck?; let alert: EmberCheck?; let rule: AlertRule?; let icon: NSPopUpButton; let graphWidth: NSPopUpButton; let density: NSPopUpButton; let parts: [(Parts, EmberCheck)] }
+    private struct Row { let slot: Slot; let sheet: NSView; let live: LiveCell; let value: NSTextField; let bar: EmberCheck; let panel: EmberCheck?; let alert: EmberCheck?; let rule: AlertRule?; let icon: NSPopUpButton; let graphWidth: NSPopUpButton; let density: NSPopUpButton; let parts: [(Parts, EmberCheck)] }
     private var rows: [Row] = [], cells: [ItemCell] = []
-    private let general = Card()
+    private let general = Card(), bubblePage = Card()
+    let bubbleList = BubbleList()
+    private let followBar = NSButton()
     let preview = Preview()
     private let hint = NSTextField(labelWithString: "")
     private let rate = NSPopUpButton()
     private let backdrop = NSPopUpButton(), well = NSColorWell()
-    private let palette = NSPopUpButton(), calm = NSColorWell(), busy = NSColorWell(), link = NSPopUpButton(), language = NSPopUpButton(), bubble = NSPopUpButton()
+    private let palette = NSPopUpButton(), calm = NSColorWell(), busy = NSColorWell(), link = NSPopUpButton(), language = NSPopUpButton(), look = NSPopUpButton(), bubble = NSPopUpButton()
     private let spacing = NSSlider(), spacingValue = NSTextField(labelWithString: "")
     private let login = EmberCheck(tr("Ouvrir au démarrage", "Open at login"), caption: tr("Ouvrir au démarrage du Mac", "Open at login")), compact = EmberCheck(tr("Mode compact", "Compact mode"), caption: tr("Mode compact", "Compact mode")), dividers = EmberCheck(tr("Séparateur", "Divider"), caption: tr("Séparateur", "Divider"))
     private let separate = EmberCheck(tr("Infos séparées", "Separate items"), caption: tr("Infos séparées", "Separate items"))
+    private let perScreen = EmberCheck(tr("Une configuration par écran", "One setup per display"), caption: tr("Une configuration par écran", "One setup per display")), screenName = NSTextField(labelWithString: "")
+    private let mainOnly = EmberCheck(tr("Seulement sur l'écran principal", "Only on the main display"), caption: tr("Seulement sur l'écran principal", "Only on the main display"))
+    var display: () -> Display? = { Display.main }
     private static let width: CGFloat = 830
 
     init(_ c: Config) {
@@ -268,22 +279,24 @@ final class SettingsController: NSObject, NSWindowDelegate {
         hint.textColor = .secondaryLabelColor
         put(hint, in: page, pad + 4, y, inner - 8, 16); y += 26
 
+        // Seize lignes en tout : la fenêtre doit tenir sur un petit écran.
         // À gauche, chaque info telle qu'elle est dans la barre ; à droite, la fiche de celle qu'on choisit.
-        let rowH: CGFloat = 38, listW: CGFloat = 344, gap: CGFloat = 12, height = CGFloat(Slot.all.count + 1) * rowH + 22
+        let rowH: CGFloat = 36, listW: CGFloat = 344, gap: CGFloat = 12, height = CGFloat(Slot.all.count + 2) * rowH + 22
         let list = Card()
         put(list, in: page, pad, y, listW, height)
-        func add(_ slot: Slot?, _ title: String, _ top: CGFloat) {
-            let c = ItemCell(slot, title)
-            c.onPick = { [unowned self] in self.select(slot) }
+        func add(_ page: SettingsPage, _ title: String, _ top: CGFloat) {
+            let c = ItemCell(page, title)
+            c.onPick = { [unowned self] in self.select(page) }
             c.onMove = { [unowned self] step in self.move(step) }
             put(c, in: list, 6, top, listW - 12, rowH)
             cells.append(c)
         }
-        for (i, s) in Slot.all.enumerated() { add(s, s.title, 6 + CGFloat(i) * rowH) }
+        for (i, s) in Slot.all.enumerated() { add(.item(s), s.title, 6 + CGFloat(i) * rowH) }
         let line = NSBox()
         line.boxType = .separator
         put(line, in: list, 16, 10 + CGFloat(Slot.all.count) * rowH, listW - 32, 1)
-        add(nil, tr("Général", "General"), 16 + CGFloat(Slot.all.count) * rowH)
+        add(.bubble, tr("Bulle au survol", "Hover bubble"), 16 + CGFloat(Slot.all.count) * rowH)
+        add(.general, tr("Général", "General"), 16 + CGFloat(Slot.all.count + 1) * rowH)
 
         let sheetX = pad + listW + gap, sheetW = inner - listW - gap
         func sheet() -> Card {
@@ -320,11 +333,6 @@ final class SettingsController: NSObject, NSWindowDelegate {
             let panel = s.metric.map { m in
                 check(tr("Dans le panneau", "In the panel"), tr("La tuile du panneau qui s'ouvre au clic", "The tile in the panel that opens on click")) { [unowned self] on in
                     self.config.panel = on ? self.config.panel + [m] : self.config.panel.filter { $0 != m }
-                }
-            }
-            let inBubble = s.metric.flatMap { m in
-                !m.hasBubble ? nil : check(m == .wifi ? tr("Dans la bulle au survol : point d'accès", "In the hover bubble: access point") : tr("Dans la bulle au survol : appli la plus gourmande", "In the hover bubble: top app")) { [unowned self] on in
-                    self.config.bubbleMetrics = on ? self.config.bubbleMetrics + [m] : self.config.bubbleMetrics.filter { $0 != m }
                 }
             }
             top += 10
@@ -432,8 +440,32 @@ final class SettingsController: NSObject, NSWindowDelegate {
                 a.pace.setAccessibilityLabel(s.title + tr(" : rythme", ": speed"))
                 put(a.pace, in: card, sheetW - 198, paceTop, 180, 26)
             }
-            rows.append(Row(slot: s, sheet: card, live: live, value: value, bar: bar, panel: panel, inBubble: inBubble, alert: alert, rule: rule, icon: icon, graphWidth: graphWidth, density: density, parts: parts))
+            rows.append(Row(slot: s, sheet: card, live: live, value: value, bar: bar, panel: panel, alert: alert, rule: rule, icon: icon, graphWidth: graphWidth, density: density, parts: parts))
         }
+
+        put(bubblePage, in: page, sheetX, y, sheetW, height)
+        put(text(tr("Bulle au survol", "Hover bubble"), 16, .semibold), in: bubblePage, 18, 14, sheetW - 36, 22)
+        put(text(tr("Affichage", "Display"), 13), in: bubblePage, 18, 52, 152, 18)
+        bubble.addItems(withTitles: BubbleStyle.allCases.map(\.title))
+        bubble.target = self; bubble.action = #selector(bubbleChanged)
+        bubble.toolTip = tr("Quand la souris reste sur la barre : comment montrer les catégories. « Aucune » coupe la bulle.", "When the pointer rests on the menu bar: how categories are shown. “None” turns the bubble off.")
+        bubble.setAccessibilityLabel(tr("Bulle au survol", "Hover bubble"))
+        put(bubble, in: bubblePage, 176, 48, 160, 26)
+        section(tr("Infos, de haut en bas", "Items, from top to bottom"), in: bubblePage, 92)
+        followBar.title = tr("Suivre la barre", "Follow the bar")
+        followBar.bezelStyle = .rounded
+        followBar.controlSize = .small
+        followBar.font = .systemFont(ofSize: NSFont.systemFontSize(for: .small))
+        followBar.toolTip = tr("Reprend l'ordre des infos dans la barre des menus", "Goes back to the order of the menu bar")
+        followBar.target = self; followBar.action = #selector(followBarClicked)
+        followBar.sizeToFit()
+        put(followBar, in: bubblePage, sheetW - 16 - followBar.frame.width, 88, followBar.frame.width, followBar.frame.height)
+        bubbleList.onToggle = { [unowned self] m, on in self.config.bubbleMetrics = on ? self.config.bubbleMetrics + [m] : self.config.bubbleMetrics.filter { $0 != m } }
+        bubbleList.onCount = { [unowned self] m, n in self.config.setBubbleCount(n, m) }
+        bubbleList.onReorder = { [unowned self] o in if o != self.config.bubbleOrder { self.config.bubbleOrder = o } }
+        put(bubbleList, in: bubblePage, 12, 116, sheetW - 24, CGFloat(Metric.allCases.count) * BubbleList.row)
+        let tip = text(tr("Glisse une ligne pour changer sa place. La case la montre dans la bulle.", "Drag a row to move it. The checkbox shows it in the bubble."), 11, .regular, .secondaryLabelColor)
+        put(tip, in: bubblePage, 18, 116 + CGFloat(config.available.count) * BubbleList.row + 8, sheetW - 36, 16)
 
         put(general, in: page, sheetX, y, sheetW, height)
         put(text(tr("Général", "General"), 16, .semibold), in: general, 18, 14, sheetW - 36, 22)
@@ -449,6 +481,8 @@ final class SettingsController: NSObject, NSWindowDelegate {
         }
         language.addItems(withTitles: Language.allCases.map(\.title))
         setting(tr("Langue", "Language"), language, #selector(languageChanged), help: tr("« Automatique » suit la langue du Mac.", "“Automatic” follows your Mac’s language."))
+        look.addItems(withTitles: Look.allCases.map(\.title))
+        setting(tr("Thème de l'interface", "Interface theme"), look, #selector(lookChanged), help: tr("Panneau, bulle et fenêtres. « Automatique » suit macOS. La barre des menus garde toujours le thème de macOS.", "Panel, bubble and windows. “Automatic” follows macOS. The menu bar always keeps the macOS theme."))
         rate.addItems(withTitles: [tr("1 seconde", "1 second"), tr("2 secondes", "2 seconds"), tr("5 secondes", "5 seconds")])
         setting(tr("Rafraîchissement", "Refresh"), rate, #selector(rateChanged))
 
@@ -492,6 +526,21 @@ final class SettingsController: NSObject, NSWindowDelegate {
                               "One icon per item: ⌘-drag moves it anywhere in the menu bar, even between other apps' icons. Takes more room: macOS requires a gap of at least 16 points.")
         put(separate, in: general, 14, top, separate.intrinsicContentSize.width, 26)
         top += 34
+        perScreen.onToggle = { [unowned self] on in self.config.setPerScreen(on, self.display()) }
+        perScreen.toolTip = tr("Contenu de la barre, libellés, graphes, séparation, mode compact et infos séparées : Braise retient ces réglages pour chaque écran, et change toute seule avec l'écran principal. Le reste est commun à tous.",
+                               "Bar content, labels, graphs, spacing, compact mode and separate items: Braise remembers these settings for each display, and switches by itself with the main display. Everything else is shared.")
+        put(perScreen, in: general, 14, top, perScreen.intrinsicContentSize.width, 26)
+        top += 25
+        screenName.font = .systemFont(ofSize: 11)
+        screenName.textColor = .secondaryLabelColor
+        screenName.lineBreakMode = .byTruncatingTail
+        put(screenName, in: general, 41, top, sheetW - 59, 16)
+        top += 23
+        mainOnly.onToggle = { [unowned self] on in self.config.mainOnly = on }
+        mainOnly.toolTip = tr("Quand macOS montre la barre des menus sur plusieurs écrans, Braise reste vide sur les autres. macOS y garde sa place réservée.",
+                              "When macOS shows the menu bar on several displays, Braise stays blank on the others. macOS still keeps its space there.")
+        put(mainOnly, in: general, 14, top, mainOnly.intrinsicContentSize.width, 26)
+        top += 34
 
         top += 10
         for t in Ember.themes {
@@ -515,10 +564,6 @@ final class SettingsController: NSObject, NSWindowDelegate {
         setting(tr("Couleur des graphes", "Graph colors"), palette, #selector(paletteChanged))
 
         top += 10
-        bubble.addItems(withTitles: BubbleStyle.allCases.map(\.title))
-        setting(tr("Bulle au survol", "Hover bubble"), bubble, #selector(bubbleChanged),
-                help: tr("Quand la souris reste sur la barre. Choisis ici comment montrer les catégories, et lesquelles dans la fiche de chaque info.",
-                         "When the pointer rests on the menu bar. Choose here how categories are shown, and which ones on each item's page."))
         login.onToggle = { [unowned self] on in self.setLogin(on) }
         put(login, in: general, 14, top, login.intrinsicContentSize.width, 26)
         y += height + 18
@@ -528,18 +573,21 @@ final class SettingsController: NSObject, NSWindowDelegate {
         window.contentView = page
     }
 
-    /// Montre la fiche d'une info ; nil = réglages généraux.
-    private(set) var selection: Slot?
-    func select(_ s: Slot?) {
+    private(set) var page = SettingsPage.general
+    var selection: Slot? { page.slot }
+    func select(_ p: SettingsPage) {
         window.makeFirstResponder(nil)   // valide une saisie en cours
-        selection = s
-        for r in rows { r.sheet.isHidden = r.slot != s }
-        general.isHidden = s != nil
-        for c in cells { c.isOn = c.slot == s }
+        page = p
+        for r in rows { r.sheet.isHidden = r.slot != p.slot }
+        bubblePage.isHidden = p != .bubble
+        general.isHidden = p != .general
+        for c in cells { c.isOn = c.page == p }
     }
+    /// Montre la fiche d'une info ; nil = réglages généraux.
+    func select(_ s: Slot?) { select(s.map(SettingsPage.item) ?? .general) }
     private func move(_ step: Int) {
-        guard let i = cells.firstIndex(where: { $0.slot == selection }), cells.indices.contains(i + step) else { return }
-        select(cells[i + step].slot)
+        guard let i = cells.firstIndex(where: { $0.page == page }), cells.indices.contains(i + step) else { return }
+        select(cells[i + step].page)
         window.makeFirstResponder(cells[i + step])
     }
 
@@ -573,10 +621,6 @@ final class SettingsController: NSObject, NSWindowDelegate {
             r.bar.state = on ? .on : .off
             r.bar.isEnabled = config.has(r.slot) && !(on && bar.count == 1)   // au moins une icône
             r.bar.toolTip = on && bar.count == 1 ? tr("Il faut garder au moins une icône", "At least one icon must stay") : nil
-            if let b = r.inBubble {
-                b.state = r.slot.metric.map(config.bubbleMetrics.contains) == true ? .on : .off
-                b.isEnabled = config.has(r.slot) && config.bubble != .off
-            }
             if let p = r.panel { p.state = r.slot.metric.map(panel.contains) == true ? .on : .off }
             if let a = r.alert, let m = r.slot.metric {
                 a.state = config.alerts.contains(m) ? .on : .off
@@ -602,7 +646,7 @@ final class SettingsController: NSObject, NSWindowDelegate {
             r.graphWidth.selectItem(at: [4, 8, 12].firstIndex(of: config.columns(r.slot)) ?? 1)
             r.density.selectItem(at: config.density(r.slot).rawValue)
             r.graphWidth.isEnabled = on && parts.contains(.columns)
-            r.density.isEnabled = r.graphWidth.isEnabled || r.slot.metric.map { panel.contains($0) && $0 != .disk && $0 != .battery } == true   // la tuile suit aussi
+            r.density.isEnabled = r.graphWidth.isEnabled || r.slot.metric.map { panel.contains($0) && ![.disk, .battery, .wifi, .backup].contains($0) } == true   // la tuile suit aussi
             for (p, c) in r.parts {
                 c.state = parts.contains(p) ? .on : .off
                 if p == .tinted {   // vaut aussi pour la tuile du panneau
@@ -621,6 +665,7 @@ final class SettingsController: NSObject, NSWindowDelegate {
         }
         rate.selectItem(at: [1.0, 2.0, 5.0].firstIndex(of: config.interval) ?? 1)
         language.selectItem(at: Language.allCases.firstIndex(of: config.language) ?? 0)
+        look.selectItem(at: Look.allCases.firstIndex(of: config.look) ?? 0)
         link.selectItem(at: LinkMode.allCases.firstIndex(of: config.link) ?? 0)
         let key = config.palette ?? Ember.themes[0].name, p = Ember.palette(key)
         palette.selectItem(at: Ember.themes.firstIndex { $0.name == key } ?? Ember.themes.count)
@@ -630,9 +675,15 @@ final class SettingsController: NSObject, NSWindowDelegate {
         spacingValue.stringValue = "\(config.spacing) pt"
         compact.state = config.compact ? .on : .off
         bubble.selectItem(at: BubbleStyle.allCases.firstIndex(of: config.bubble) ?? 0)
+        bubbleList.show(config.bubbleOrder, on: config.bubbleMetrics, apps: config.bubbleCount, active: config.bubble != .off)
+        followBar.isEnabled = config.bubbleSorted && config.bubble != .off
         dividers.state = config.dividers ? .on : .off
         dividers.isEnabled = config.compact && config.grouped
         separate.state = config.separate ? .on : .off
+        mainOnly.state = config.mainOnly ? .on : .off
+        perScreen.state = config.perScreen ? .on : .off
+        let screen = display()?.name ?? "–"
+        screenName.stringValue = config.perScreen ? tr("Réglages de la barre pour : ", "Bar settings for: ") + screen : tr("Écran principal : ", "Main display: ") + screen
         preview.movable = !config.separate
         preview.toolTip = config.separate ? tr("⌘ + glisser une info dans la barre des menus pour la déplacer", "⌘-drag an item in the menu bar to move it")
             : tr("Glisse une valeur pour changer sa place dans la barre", "Drag a value to change its place in the bar")
@@ -646,7 +697,7 @@ final class SettingsController: NSObject, NSWindowDelegate {
     }
 
     func update(readings: [Metric: Reading], history: [Metric: [Double]], split: [Ember.Split], auto: Metric, bar: [Slot], images: [NSImage], pictures: [Slot: NSImage]) {
-        for c in cells { if let s = c.slot { c.show(pictures[s], shown: config.bar.contains(s)) } }
+        for c in cells { if let s = c.page.slot { c.show(pictures[s], shown: config.bar.contains(s)) } }
         for r in rows where config.has(r.slot) {
             let m = r.slot.metric ?? auto
             r.live.history = history[m] ?? []
@@ -666,9 +717,9 @@ final class SettingsController: NSObject, NSWindowDelegate {
             r.value.attributedStringValue = line
         }
         preview.show(bar, images, gap: CGFloat(config.spacing), shared: config.compact && config.grouped, dividers: config.dividers, backdrop: config.background.flatMap(Ember.color(hex:)))
-        let room = NSScreen.main.map { $0.auxiliaryTopRightArea?.width ?? $0.frame.width / 2 } ?? 700
+        let room = NSScreen.screens.first.map { $0.auxiliaryTopRightArea?.width ?? $0.frame.width / 2 } ?? 700
         let wide = preview.total > room * 0.6
-        hint.stringValue = tr("Place occupée dans la barre : \(Int(preview.total)) points.", "Space used in the menu bar: \(Int(preview.total)) points.")
+        hint.stringValue = (config.perScreen ? (display()?.name).map { $0 + " · " } ?? "" : "") + tr("Place occupée dans la barre : \(Int(preview.total)) points.", "Space used in the menu bar: \(Int(preview.total)) points.")
             + (config.separate ? (wide ? tr(" macOS risque de masquer des icônes.", " macOS may hide some icons.") : "")
                 + tr(" Pour déplacer une info : ⌘ + glisser dans la barre des menus.", " To move an item, ⌘-drag it in the menu bar.")
                 : !wide ? (config.bar.count > 1 ? tr(" Glisse les valeurs ci-dessus pour changer leur ordre.", " Drag the values above to reorder them.") : "") : config.grouped ? tr(" macOS risque de masquer toute l'icône groupée, faute de place.", " macOS may hide the whole grouped icon for lack of room.")
@@ -678,9 +729,21 @@ final class SettingsController: NSObject, NSWindowDelegate {
 
     @objc private func rateChanged() { config.interval = [1.0, 2.0, 5.0][rate.indexOfSelectedItem] }
     @objc private func languageChanged() { config.language = Language.allCases[language.indexOfSelectedItem] }
+    @objc private func lookChanged() { config.look = Look.allCases[look.indexOfSelectedItem] }
+    func chooseLook(_ l: Look) { look.selectItem(withTitle: l.title); look.sendAction(look.action, to: look.target) }
+    @objc private func followBarClicked() { config.followBar() }
+    /// Pour l'autotest : choisit dans la vraie liste.
+    func chooseBubbleCount(_ m: Metric, _ n: Int) {
+        select(.bubble)
+        guard let p = bubbleList.count(m) else { return }
+        p.selectItem(at: n - Config.bubbleApps.lowerBound); p.sendAction(p.action, to: p.target)
+    }
+    func bubbleFollowsBar() { select(.bubble); followBar.performClick(nil) }
     @objc private func bubbleChanged() { config.bubble = BubbleStyle.allCases[bubble.indexOfSelectedItem] }
     func chooseBubble(_ b: BubbleStyle) { bubble.selectItem(withTitle: b.title); bubble.sendAction(bubble.action, to: bubble.target) }
     func toggleDividers() { select(nil); dividers.performClick(nil) }
+    func toggleMainOnly() { select(nil); mainOnly.performClick(nil) }
+    func togglePerScreen() { select(nil); perScreen.performClick(nil) }
     func toggleSeparate() { select(nil); separate.performClick(nil) }
     func toggleCompact() { select(nil); compact.performClick(nil) }
     func chooseLanguage(_ l: Language) { language.selectItem(withTitle: l.title); language.sendAction(language.action, to: language.target) }
@@ -789,6 +852,7 @@ final class SettingsController: NSObject, NSWindowDelegate {
         catch {
             // Cas courant : une copie de Braise, ouverte depuis un autre dossier, est déjà inscrite.
             let a = NSAlert()
+            a.window.appearance = config.look.appearance
             a.messageText = on ? tr("macOS refuse l'ouverture au démarrage", "macOS refused to open Braise at login") : tr("macOS refuse de retirer l'ouverture au démarrage", "macOS refused to stop opening Braise at login")
             a.informativeText = tr("Une autre copie de Braise est peut-être déjà inscrite. Retire « Braise » de la liste des éléments d'ouverture, puis réessaie.\n\n(\(error.localizedDescription))", "Another copy of Braise may already be registered. Remove “Braise” from the login items list, then try again.\n\n(\(error.localizedDescription))")
             a.addButton(withTitle: tr("Ouvrir la liste", "Open the list"))
@@ -799,16 +863,17 @@ final class SettingsController: NSObject, NSWindowDelegate {
     }
     /// Pour l'autotest : ouvre la fiche en cliquant dans la liste, puis actionne la vraie case.
     private func open(_ s: Slot) -> Row? {
-        cells.first { $0.slot == s }?.performClick(nil)
+        cells.first { $0.page == .item(s) }?.performClick(nil)
         return rows.first { $0.slot == s && !$0.sheet.isHidden }
     }
-    func cell(_ s: Slot) -> ItemCell? { cells.first { $0.slot == s } }
-    var openSheets: Int { rows.filter { !$0.sheet.isHidden }.count + (general.isHidden ? 0 : 1) }
+    func cell(_ s: Slot) -> ItemCell? { cells.first { $0.page == .item(s) } }
+    var openSheets: Int { rows.filter { !$0.sheet.isHidden }.count + [general, bubblePage].filter { !$0.isHidden }.count }
     func toggle(_ s: Slot) { open(s)?.bar.performClick(nil) }
     func togglePart(_ s: Slot, _ p: Parts) { open(s)?.parts.first { $0.0 == p }?.1.performClick(nil) }
     @discardableResult
     func toggleBubble(_ m: Metric) -> Bool {
-        guard let b = open(.metric(m))?.inBubble else { return false }
+        cells.first { $0.page == .bubble }?.performClick(nil)
+        guard page == .bubble, let b = bubbleList.check(m) else { return false }
         b.performClick(nil)
         return true
     }

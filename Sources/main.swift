@@ -49,7 +49,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     let apps = AppSampler(), tipApps = AppSampler()
     lazy var bubble = Bubble()
     var hoverTimer: Timer?, over: (window: NSWindow, since: TimeInterval)?, lastPoint = NSPoint.zero
-    var tops: [Metric: [AppUsage]] = [:], accessPoint: (name: String, detail: String)?, topsAt: TimeInterval = 0, topsFor: [Metric] = [], topsRound = 0   // contenu de la bulle
+    var tops: [Metric: [AppUsage]] = [:], accessPoint: (name: String, detail: String)?, topsAt: TimeInterval = 0, topsFor: [String] = [], topsRound = 0   // contenu de la bulle
     var tempAt: TimeInterval = -100   // dernier relevé de température
     var drawn: [Slot: (key: String, image: NSImage)] = [:], groupKey = "", redraws = 0   // icônes déjà dessinées ; `redraws` est lu par l'autotest
     let sysQueue = DispatchQueue(label: "braise.system", qos: .utility)
@@ -64,6 +64,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     // Alerte : depuis quand chaque seuil est passé, et infos qui clignotent.
     var blinkTimer: Timer?, since: [Metric: TimeInterval] = [:], alerting: Set<Metric> = []
     var lit: [Metric: TimeInterval] = [:], dimmed: Set<Metric> = []   // début du clignotement, et infos éteintes en ce moment
+    var hidCopies = false
+    var display = { Display.main }, screenTimer: Timer?   // écran principal ; remplacé dans l'autotest
     var clock = { ProcessInfo.processInfo.systemUptime }
     var anchor: Slot = .auto
     var closed: (slot: Slot, time: TimeInterval)?
@@ -85,7 +87,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         // Premier relevé : point de départ des débits, et inventaire de ce que ce Mac sait mesurer.
         readings = sysQueue.sync { system.sample() }
         config = Config(store: store, available: Set(readings.keys))
+        if let d = display() { config.move(to: d) }   // l'écran a pu changer pendant que Braise était fermée
         config.onChange = { [weak self] in self?.apply() }
+        NotificationCenter.default.addObserver(self, selector: #selector(screensChanged), name: NSApplication.didChangeScreenParametersNotification, object: nil)
         popover.contentViewController = panel
         popover.behavior = .transient
         popover.delegate = self
@@ -94,6 +98,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         panel.points.onPick = { [weak self] in self?.join($0) }
         networks.onChange = { [weak self] in self?.showNetworks() }
         panel.onSettings = { [weak self] in self?.openSettings() }
+        panel.onBackup = { [weak self] in
+            guard let self else { return }
+            self.system.timeMachine.start { DispatchQueue.main.async { self.tick() } }
+            self.tick()
+        }
         panel.onReset = { [weak self] in
             guard let self else { return }
             self.traffic.reset()
@@ -116,6 +125,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
     /// Relancer l'app ouvre les réglages : utile si macOS masque les icônes.
     func applicationShouldHandleReopen(_ a: NSApplication, hasVisibleWindows: Bool) -> Bool { openSettings(); return false }
+
+    /// Brancher ou débrancher un écran envoie plusieurs avis de suite, avec des états passagers : on attend le calme.
+    @objc func screensChanged() {
+        screenTimer?.invalidate()
+        screenTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: false) { [weak self] _ in self?.followScreen() }
+    }
+    /// Refait à chaque dessin : macOS recrée les copies quand un écran ou une icône arrive.
+    func hideCopies() {
+        let main = config.mainOnly ? display()?.id : nil
+        guard main != nil || hidCopies else { return }
+        hidCopies = main != nil
+        Copies.show(only: main, Array(items.values) + [group].compactMap { $0 })
+    }
+    func followScreen() {
+        guard let d = display() else { return }
+        if config.perScreen { popover.close() }
+        if !config.move(to: d) { settings?.sync() }   // même configuration : seul le nom de l'écran peut changer
+    }
 
     /// Applique la configuration : icônes, tuiles, cadence.
     func apply() {
@@ -146,9 +173,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         watchPointer()
         panel.layout(config.panel)
         popover.contentSize = panel.size
+        dress()
         settings?.sync()
         schedule()
         render()
+    }
+    /// Thème choisi, sur tout ce que Braise ouvre ; la barre des menus reste à macOS.
+    func dress() {
+        let a = config.look.appearance
+        popover.appearance = a
+        bubble.appearance = a
+        settings?.window.appearance = a
+        updates?.window.appearance = a
+        NSColorPanel.shared.appearance = a
     }
 
     /// Où macOS note la place d'une icône déplacée avec ⌘ + glisser : sa distance au bord droit.
@@ -235,6 +272,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     func tell(_ title: String, _ text: String) {
         let a = NSAlert()
+        a.window.appearance = config.look.appearance
         a.messageText = title
         a.informativeText = text
         NSApp.activate(ignoringOtherApps: true)
@@ -278,6 +316,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     func ask(_ ap: AccessPoint, failed: Bool) {
         let a = NSAlert(), field = NSSecureTextField(frame: NSRect(x: 0, y: 28, width: 260, height: 24)), known = Networks.known(ap.name)
+        a.window.appearance = config.look.appearance
         let box = NSButton(checkboxWithTitle: tr("Retenir dans le trousseau", "Remember in my keychain"), target: nil, action: nil), form = NSView(frame: NSRect(x: 0, y: 0, width: 260, height: 54))
         box.frame = NSRect(x: 0, y: 0, width: 260, height: 20)
         box.state = .on
@@ -336,23 +375,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
     }
 
-    /// Appli la plus gourmande de chaque catégorie de la barre, pour la bulle. Relevée au survol seulement, puis toutes les 5 secondes tant qu'il dure.
+    /// Appli la plus gourmande de chaque catégorie choisie, ou valeur des infos sans appli, pour la bulle. Relevée au survol seulement, puis toutes les 5 secondes tant qu'il dure.
     func refreshTops(now force: Bool = false) {
         let now = ProcessInfo.processInfo.systemUptime
         let wanted = config.bubbleMetrics   // une catégorie qu'on vient de cocher n'attend pas
-        guard config.bubble != .off, force || now - topsAt > 4.5 || wanted != topsFor else { return }
-        (topsAt, topsFor) = (now, wanted)
+        let counts = Dictionary(uniqueKeysWithValues: wanted.map { ($0, config.bubbleCount($0)) }), key = wanted.map { "\($0.rawValue) \(counts[$0]!)" }
+        guard config.bubble != .off, force || now - topsAt > 4.5 || key != topsFor else { return }
+        (topsAt, topsFor) = (now, key)
         appQueue.async {
             var out: [Metric: [AppUsage]] = [:]
             let here = wanted.contains(.wifi) ? Networks.current() : nil
+            // Les infos sans appli peuvent manquer dans la barre : leur valeur est relevée ici.
+            let plain = Set(wanted.filter { !$0.hasApps && $0 != .wifi }), fresh = plain.isEmpty ? [:] : self.sysQueue.sync { self.system.sample(plain) }
             for m in wanted where m.hasApps {
                 switch m {
-                case .net: out[m] = self.traffic.top(count: 1).apps
-                case .band: out[m] = self.traffic.rates(count: 1)
-                default: out[m] = self.tipApps.top(m, count: 1)
+                case .net: out[m] = self.traffic.top(count: counts[m]!).apps
+                case .band: out[m] = self.traffic.rates(count: counts[m]!)
+                default: out[m] = self.tipApps.top(m, count: counts[m]!)
                 }
             }
-            DispatchQueue.main.async { (self.tops, self.accessPoint) = (out, here); self.topsRound += 1 }
+            DispatchQueue.main.async { (self.tops, self.accessPoint) = (out, here); self.readings.merge(fresh) { $1 }; self.topsRound += 1 }
         }
     }
     /// Début du survol : un débit se calcule entre deux relevés, on en fait donc deux rapprochés avant d'ouvrir la bulle.
@@ -364,10 +406,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in self?.refreshTops(now: true) }
     }
     func bubbleRows() -> [Bubble.Row] {
-        config.bubbleMetrics.compactMap { m in
+        config.bubbleMetrics.flatMap { m -> [Bubble.Row] in
             let symbol = config.icon(.metric(m), m) ?? m.icons[0].symbol
-            if m == .wifi { return accessPoint.map { Bubble.Row(title: m.title, symbol: symbol, name: $0.name, path: nil, value: $0.detail) } }
-            return tops[m]?.first.map { Bubble.Row(title: m.title, symbol: symbol, name: $0.name, path: $0.path, value: $0.text(m)) }
+            if m == .wifi { return accessPoint.map { [Bubble.Row(title: m.title, symbol: symbol, name: $0.name, path: nil, value: $0.detail, mark: "wifi.router")] } ?? [] }
+            if !m.hasApps { return readings[m].map { $0.tip(m) }.map { [Bubble.Row(title: m.title, symbol: symbol, name: $0.name, path: nil, value: $0.value)] } ?? [] }
+            // Le nom de l'info n'est écrit que devant sa première appli.
+            return (tops[m] ?? []).prefix(config.bubbleCount(m)).enumerated().map { i, a in
+                Bubble.Row(title: i == 0 ? m.title : "", symbol: i == 0 ? symbol : "", name: a.name, path: a.path, value: a.text(m))
+            }
         }
     }
 
@@ -376,7 +422,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let p = pointer()
         for item in Array(items.values) + [group].compactMap({ $0 }) {
             // Tout en haut de l'écran, le pointeur est juste au-dessus de la fenêtre.
-            if let w = item.button?.window, w.occlusionState.contains(.visible), let s = w.screen, w.frame.insetBy(dx: 0, dy: -2).contains(p) { return (w, s.frame) }
+            if let w = item.button?.window, w.occlusionState.contains(.visible), let s = w.screen, w.frame.insetBy(dx: 0, dy: -2).contains(p) {
+                // L'icône suit l'écran actif : ailleurs que sur le principal, sa place est vide.
+                return config.mainOnly && s != NSScreen.screens.first ? nil : (w, s.frame)
+            }
         }
         return nil
     }
@@ -497,6 +546,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             b.image = full
             b.setAccessibilityLabel("Braise, " + tips.joined(separator: ", "))
         }
+        hideCopies()
         if popover.isShown { panel.alert(Dictionary(uniqueKeysWithValues: alerting.filter(config.alertInPanel).map { ($0, !isDim($0)) })) }
         if popover.isShown, !barOnly { panel.update(readings: readings, history: history, split: split, density: { self.config.density(.metric($0)) },
                                               tinted: Set(Metric.allCases.filter { config.parts(.metric($0)).contains(.tinted) }), shown: shown, auto: picked == nil) }
@@ -576,9 +626,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         popover.close()
         if settings == nil {
             let s = SettingsController(config)
+            s.display = { [weak self] in self?.display() }
             s.onClose = { [weak self] in DispatchQueue.main.async { self?.schedule() } }
             s.window.center()
             settings = s
+            dress()
         }
         settings?.sync()
         NSApp.activate(ignoringOtherApps: true)
@@ -592,7 +644,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     /// Reconstruit la fenêtre de réglages au même endroit : autre langue, ou info nouvellement disponible.
     func rebuildSettings() {
         guard let old = settings else { return tick() }
-        let open = old.window.isVisible, place = old.window.frame.origin, page = old.selection
+        let open = old.window.isVisible, place = old.window.frame.origin, page = old.page
         old.onClose = nil
         settings = nil
         if open {
@@ -607,7 +659,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     /// Fenêtre des mises à jour. Ne prend pas le clavier d'elle-même : elle peut s'ouvrir sans qu'on l'ait demandée.
     func showUpdates() {
         popover.close()
-        if updates == nil { updates = UpdateController(updater) }
+        if updates == nil { updates = UpdateController(updater); dress() }
         updates?.sync()
         updates?.window.orderFrontRegardless()
     }
@@ -628,6 +680,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     func buildMenu() -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
+        menu.appearance = config.look.appearance
         let set = NSMenuItem(title: tr("Réglages…", "Settings…"), action: #selector(openSettings), keyEquivalent: ",")
         set.target = self
         menu.addItem(set)
@@ -700,6 +753,11 @@ if args.count == 3, args[1] == "--iconset" {
     app.setActivationPolicy(.accessory)
     DispatchQueue.main.async { u.check(byHand: true) }
     app.run()
+} else if args.contains("--time-machine") {   // ce que Braise lit de Time Machine ; à lancer par `open`, comme `--wifi`
+    let b = TimeMachine().read(), r = b.reading()
+    print("barre :", r.display(.backup))
+    for d in r.details { print("\(d.name) : \(d.value)") }
+    for d in b.disks { print("- \(d.name) :", d.last.map { Backup.date($0) } ?? "jamais", "|", d.summary) }
 } else if args.contains("--wifi") {
     app.setActivationPolicy(.accessory)
     wifiReport()
