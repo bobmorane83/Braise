@@ -51,7 +51,12 @@ final class Sensors {
                 else if n.contains("tdie") || n.contains("acc mtr") || n.contains("soc mtr") || n.contains("gpu mtr") { chip.append(t) }
             }
         }
-        if chip.isEmpty { chip = ["TC0P", "TC0D", "TC0E", "TC0F"].compactMap(read).filter { $0 > 5 && $0 < 130 } }
+        // Mac Intel : ces capteurs-là passent par le SMC, et leurs noms changent d'un modèle à l'autre.
+        if chip.isEmpty {
+            func smc(_ keys: [String]) -> [Double] { keys.compactMap(read).filter { $0 > 5 && $0 < 130 } }
+            chip = smc(["TC0P", "TC0D", "TC0E", "TC0F", "TC0H", "TCAD", "TCXC"] + (0...9).map { "TC\($0)C" })
+            if batt.isEmpty { batt = smc(["TB0T", "TB1T", "TB2T"]) }
+        }
         guard let hot = chip.max() else { return nil }
         let mean = { (a: [Double]) in a.reduce(0, +) / Double(a.count) }
         var d: [Detail] = [(tr("Puce, point chaud", "Chip, hottest"), decimal(hot) + " °C"), (tr("Puce, moyenne", "Chip, average"), decimal(mean(chip)) + " °C")]
@@ -106,16 +111,22 @@ final class Sensors {
         req.replaceSubrange(28..<32, with: info[28..<32])
         req[42] = 5   // lecture
         guard let r = call(req) else { return nil }
-        let b = Array(r[48..<52]), be = UInt16(b[0]) << 8 | UInt16(b[1])
-        switch String(decoding: info[32..<36].reversed(), as: UTF8.self) {
+        return Self.decode(String(decoding: info[32..<36].reversed(), as: UTF8.self), Array(r[48..<52]))
+    }
+    /// Valeur du SMC selon son type. Les Mac Intel emploient surtout des nombres à virgule fixe : « sp78 » a 7 bits entiers et 8 décimaux, « fpe2 » 14 et 2.
+    static func decode(_ type: String, _ b: [UInt8]) -> Double? {
+        let be = UInt16(b[0]) << 8 | UInt16(b[1])
+        switch type {
         case "flt ":
             let bits = b.enumerated().reduce(UInt32(0)) { $0 | UInt32($1.element) << (8 * UInt32($1.offset)) }
             let v = Double(Swift.Float(bitPattern: bits))
             return v.isFinite ? v : nil
-        case "fpe2": return Double(be) / 4
-        case "sp78": return Double(Int16(bitPattern: be)) / 256
         case "ui8 ": return Double(b[0])
-        default: return nil
+        case "ui16": return Double(be)
+        default:
+            guard let bits = type.last?.hexDigitValue, type.count == 4 else { return nil }
+            if type.hasPrefix("sp") { return Double(Int16(bitPattern: be)) / Double(1 << bits) }
+            return type.hasPrefix("fp") ? Double(be) / Double(1 << bits) : nil
         }
     }
 }

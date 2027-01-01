@@ -1,5 +1,5 @@
 #!/bin/bash
-# Compile Braise.app (Apple Silicon). Nécessite seulement les Command Line Tools.
+# Compile Braise.app, pour Apple Silicon et Intel à la fois. Nécessite seulement les Command Line Tools.
 # `./build.sh --test` : version avec l'autotest, dans build/test/ (voir test.sh).
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -9,7 +9,13 @@ ICONS=$(mktemp -d)/Braise.iconset
 trap 'rm -rf "$(dirname "$ICONS")"' EXIT
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$ICONS"
-swiftc -O -swift-version 5 -target arm64-apple-macosx13.0 Sources/*.swift ${EXTRA[@]+"${EXTRA[@]}"} -o "$APP/Contents/MacOS/Braise"
+# Les deux processeurs en même temps, puis réunis dans un seul fichier.
+PARTS=$(dirname "$ICONS"); JOBS=()
+for A in arm64 x86_64; do
+  swiftc -O -swift-version 5 -target $A-apple-macosx13.0 Sources/*.swift ${EXTRA[@]+"${EXTRA[@]}"} -o "$PARTS/$A" & JOBS+=($!)
+done
+for J in "${JOBS[@]}"; do wait "$J"; done
+lipo -create "$PARTS/arm64" "$PARTS/x86_64" -output "$APP/Contents/MacOS/Braise"
 "$APP/Contents/MacOS/Braise" --iconset "$ICONS"
 iconutil -c icns "$ICONS" -o "$APP/Contents/Resources/Braise.icns"
 cp Info.plist "$APP/Contents/"

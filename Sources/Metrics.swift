@@ -321,7 +321,7 @@ final class SystemSampler {
     private func ram() -> Reading? {
         var s = vm_statistics64()
         guard hostInfo(&s, { host_statistics64($0, HOST_VM_INFO64, $1, &$2) }) else { return nil }
-        let page = Double(getpagesize()), total = Double(ProcessInfo.processInfo.physicalMemory)
+        let page = Double(vm_kernel_page_size), total = Double(ProcessInfo.processInfo.physicalMemory)
         // Même définition que « Mémoire utilisée » : apps + câblée + compressée.
         let apps = max(0, Double(s.internal_page_count) - Double(s.purgeable_count)) * page
         let wired = Double(s.wire_count) * page, packed = Double(s.compressor_page_count) * page
@@ -447,7 +447,8 @@ final class SystemSampler {
             if let t = num("TimeRemaining"), t > 0, t < 6000, charging || !plugged {
                 d.append((charging ? tr("Pleine dans", "Full in") : tr("Autonomie", "Time left"), duration(t * 60)))
             }
-            if let full = num("NominalChargeCapacity") ?? num("AppleRawMaxCapacity"), let design = num("DesignCapacity"), design > 0 {
+            // Sur un Mac Intel, MaxCapacity est en mAh ; ailleurs, c'est toujours 100.
+            if let full = num("NominalChargeCapacity") ?? num("AppleRawMaxCapacity") ?? (cap > 100 ? cap : nil), let design = num("DesignCapacity"), design > 0 {
                 d.append((tr("Santé", "Health"), percent(min(1, full / design))))
             }
             if let c = num("CycleCount") { d.append(("Cycles", decimal(c, 0))) }

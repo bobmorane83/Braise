@@ -1,6 +1,12 @@
 import AppKit
 import CryptoKit
 
+/// Partie Intel de l'app, traduite par Rosetta sur un Mac Apple Silicon.
+let isTranslated: Bool = {
+    var v: Int32 = 0, size = MemoryLayout<Int32>.size
+    return sysctlbyname("sysctl.proc_translated", &v, &size, nil, 0) == 0 && v == 1
+}()
+
 /// Compilé seulement par `./test.sh`, jamais dans l'app publiée.
 extension AppDelegate {
     /// Parcourt la vraie interface, avec des réglages à part. `shots` : dossier d'images facultatif.
@@ -27,7 +33,9 @@ extension AppDelegate {
                 v.window?.appearance = old
             }
         }
-        then(1) {
+        // Sous Rosetta, le premier lancement traduit l'app : la barre met plus longtemps à être prête.
+        setvbuf(stdout, nil, _IOLBF, 0)   // chaque ligne sort tout de suite, même vers un fichier
+        then(ProcessInfo.processInfo.environment["BRAISE_DEPART"].flatMap(Double.init) ?? (isTranslated ? 6 : 1)) {
             self.popover.behavior = .applicationDefined   // un clic ailleurs ne doit pas fausser le test
             check("une seule icône par défaut", self.config.bar == [.auto] && self.items.count == 1)
             let missing = Metric.allCases.filter { !self.config.available.contains($0) }.map(\.title)
